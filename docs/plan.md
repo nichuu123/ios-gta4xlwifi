@@ -77,6 +77,19 @@ are uploaded only after the user sees the file and caption.
   USB hardware. `devices/gta4xlwifi/uefi/README.md` has the details.
 - **Not** done: nothing written to the tablet, no BOOT write, no flash. Next: TWRP backups of
   Boot/Recovery/EFS/EFS-sec, then the first BOOT write with Odin/Heimdall — each after an explicit yes.
-- **Not** started: the payload (xnuloader + XNU) and the XNU drivers for this board (DECON/DSIM, UFS, touch,
-  Mali, WLBT). A compiling firmware is the floor of the boot chain, not a boot: SpringBoard needs all of those
-  plus an IPSW-built userland and an installed iOS root on `userdata`.
+- **The payload and the userland now exist on the host** (2026-12-08). `xnu/apply.sh` (Scion-Project/xnu at
+  `745c2ea` + 130 drivers) and `xnu-deps/setup.sh` gave a kernel build: `hakios-kernel`, 15,525,248 bytes,
+  Mach-O 64-bit arm64, `kernel.ver=2.1.13-scion-darwin22.5-exynos9611-gde83888c-dirty`. The board's config was
+  corrected first: `configs/common_defconfig` is the Galaxy S9's, so `devices/gta4xlwifi/configs/gta4xlwifi.config`
+  now turns off every part this tablet does not have (S6SY761/Goodix touch, BCM4361 Bluetooth, BRCMFMAC/ath11k
+  Wi-Fi, MAX98512/ABox audio, the S6E3HA8 panel, Adreno, MAX77705, haptic, modem/QMI, microSD, PCIe, virtio), leaving
+  17 drivers: UFS, EXYNOS_DPU, MALI, BUTTONS, EXYNOS_KEYS, SOCINFO, BT, BATTERY, CPUFREQ, PERFCTL, THERMAL, PMIC,
+  EXYNOS_TMU, EXYNOS_POWEROFF, EXYNOS_HSI2C, EXYNOS_SPI, EXYNOS_ACPM. `sysimage/unpack.sh` on the user's own
+  16.5 20F66 iPhone10,3 IPSW (6,165,698,198 bytes) and `REST=1 userland/build.sh` gave `root.apfs` (4 MiB) and
+  `system.apfs` (2,638,110,720 bytes: 44,402 files + the 2.6 GB arm64 dyld shared cache). The loader was built from
+  the IPSW's own device tree (`identity.h`, 186,040 bytes decoded), and `build/esp.img` is a 64 MiB FAT32 with
+  `\EFI\BOOT\BOOTAA64.EFI` + `\EFI\hakios\payload.bin`. The firmware's FD grew to 3 MiB (FVMAIN_COMPACT now 15 %
+  used, 2.65 MB free) so modules fit. `devices/gta4xlwifi/BOOT-CHAIN.md` has every size, SHA-256 and command.
+- **Not** started: the XNU drivers for this board's own parts (DECON-F/DSIM, UFS calibration, Himax touch, SLSI
+  WLBT, RT5665/TAS2562 audio, SM5713/S2MPU09 power). The kernel in the payload has the S9's drivers for those
+  subsystems, which do not answer this board's registers: a boot now would reach XNU and stop early, not SpringBoard.

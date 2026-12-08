@@ -16,5 +16,11 @@ This is a Scion device: the tree it lives in is `Scion-Project/scion-kernel` wit
 
 ## State
 
-Nothing runs on the tablet yet: every area is `missing` in `device.conf`, and the firmware below has not
-been compiled. `docs/plan.md` has the order and `docs/hardware.md` the verified hardware map.
+Nothing runs on the tablet yet: every area is still `missing` in `device.conf`, because nothing has been
+written to or run on the tablet. What exists is the whole boot chain **built on the host**: the firmware
+(`Mu-gta4xlwifi.img`), the kernel (`hakios-kernel`, Mach-O arm64, this board's config), the loader with the
+IPSW's own identity, a FAT image holding the loader and payload, and the Darwin userland as APFS images
+(4 MiB root + 2.46 GiB system) unpacked from the user's own iOS 16.5 IPSW. Sizes, checksums and the exact
+commands are in [BOOT-CHAIN.md](BOOT-CHAIN.md), which also lists what has no driver yet (this board's
+display, touch, UFS calibration, Wi-Fi, audio and PMIC) and therefore what still stands between this and a
+SpringBoard. `docs/plan.md` has the order and `docs/hardware.md` the verified hardware map.

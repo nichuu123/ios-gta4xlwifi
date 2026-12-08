@@ -18,12 +18,17 @@ requires_kernel_header = true
 
 #
 # UEFI FD Configs
-# 0xA0000000 + 2 MiB: inside DDR bank 0 (0x80000000-0xBAB00000 per /proc/iomem), above S-Boot's
+# 0xA0000000 + 3 MiB: inside DDR bank 0 (0x80000000-0xBAB00000 per /proc/iomem), above S-Boot's
 # sec_debug logs (0x91200000-0x91B88000) and below nothing else of the bootloader's.
+#
+# 3 MiB, not 2: with every driver of the SoC plus the USB device bridge in FVMAIN, the uncompressed FV sits at
+# 2,576,648 of the 2,580,480 bytes a 2 MiB FD can hold (99 %, 3,832 bytes of headroom), so FVMAIN and
+# FVMAIN_COMPACT stop fitting. The FD is the boot image's kernel payload; the boot partition is many times this,
+# and the region 0xA0200000-0xA0300000 is still inside DDR bank 0 and unused by S-Boot, so the FD grows into it.
 #
 [uefi_fd]
 base = 0xA0000000
-size = 0x200000
+size = 0x300000
 
 #
 # Android Boot Image Kernel Configs
