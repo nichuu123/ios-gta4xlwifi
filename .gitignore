@@ -132,6 +132,10 @@ __pycache__/
 !/devices/*/uefi/files/Binaries/*/README.md
 /devices/*/prebuilt/SILICIUM_UEFI.fd
 
+# The device tree out of the tablet's own boot partition (devices/gta4xlwifi/uefi/README.md): the vendor's, written by
+# `gta4xltool dtb` from the tablet it runs on, so never tracked.
+/devices/*/uefi/files/Resources/DTBs/
+
 # The SoC, device and UEFI repositories that tools/hakios-device.py sync clones into place (devices/manifest.conf) are their own:
 /socs/*
 !/socs/README.md

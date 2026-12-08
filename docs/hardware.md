@@ -97,3 +97,34 @@ are recorded here.
   `iPhone10,x` both fit), never `arm64e`.
 - Only one of the 9610/9611 device-tree sources is authoritative for register
   values: Samsung's `exynos9610.dts` in the LineageOS 23.2 kernel tree.
+
+## Read from the tablet's own device tree (2026-12-08)
+
+`boot` (`sda12`) and `dtbo` (`sda10`) were pulled read-only from the running recovery and parsed. The base
+DTB is `samsung,exynos9610` (`dtb-hw_rev` 0–0xff); `dtbo` holds five Samsung DT-table blobs, each with the
+board overlays (`fragment@model`, `fragment@lcd`, the pinctrl fragments). Nothing from those images is
+distributed with this repository; the facts below are what they say.
+
+| | |
+| --- | --- |
+| RAM (`/proc/iomem`) | `0x80000000-0xBAAFFFFF`, `0xC0000000-0xDFFFFFFF`, `0xE1900000-0xFFFFFFFF`, `0x880000000-0x8FFFFFFFF` |
+| `sec_debug_magic` | `0x80000000` + `0x1000` |
+| `seclog_mem` | `0xC0000000` + `0x80000` |
+| `abox_rmem` | `0xE9400000` + `0x2800000` |
+| `modem_if` | `0xED000000` + `0x8A00000` — reserved by the firmware even though this board has no modem |
+| `cp_ram_logging` | `0xF5A00000` + `0x1E00000` |
+| `gnss_if` | `0xFB000000` + `0x800000` |
+| `chub_rmem` | `0xFD000000` + `0x80000` |
+| `debug_snapshot` | `0xF9000000` (`ess_setup=0xf9000000`), pstore for the loader's log |
+| `sec_*` logs | `sec_avc_log` `0x40000@0x91202000`, `sec_tsp_log` `0x40000@0x91244000`, `sec_disp_log` `0x100000@0x91286000`, `sec_debug_next` `0x800000@0x91388000` |
+| Secure camera | `0xE1900000` + `0x2000000` (`hx83102e` `secure_mem_info`) |
+| Panel timing | `hx83102e`: `resolution = <0x4b0 0x7d0>` (1200×2000), `size = <135 226>` mm, h-porch 10/10/10, v-porch 18/60/4, `dsi-hs-clk` 1030, `dsi-escape-clk` 16, 4 data lanes, `pmsk = <2 0x13d 2 0>`, refresh 60 Hz |
+| Panel power | `decon_board_hx83102e`: `gpio_con`, `gpio_ldo_en`, `gpio_buck_en`, `gpio_lcd_rst`; enable = LDO on, 5 ms, BUCK on, 5 ms; reset = high, 5 ms, low, 1 ms, high, 60 ms; the init sequence itself is in the overlays, not in this table |
+| Buttons | `gpio_keys`: `KEY_VOLUMEUP` `gpa1-5`, `KEY_VOLUMEDOWN` `gpa1-6`, `KEY_POWER` `gpa1-7`, all active low (`samsung,pin-function = 0xf`) |
+| Touch | `himax_ts@0` on `spi@13900000` CS0: `himax,panel-coords = <0 0x4b0 0 0x7d0>`, `himax,project_name = "GTA4XL" "P615"`, `himax,fw-path = "tsp_himax/hx83102e_gta4xl.fw"` |
+
+`devices/gta4xlwifi/uefi/files/Resources/Configs/gta4xlwifi.toml` takes the boot-image layout from that
+same boot partition (header v2, page 2048, base `0x10000000`, kernel `0x10008000`, ramdisk `0x11000000`,
+tags `0x10000100`), and
+`devices/gta4xlwifi/uefi/files/Platforms/Samsung/gta4xlwifiPkg/Library/MemoryMapLib/MemoryMapLib.c` is
+this table turned into the firmware's map.

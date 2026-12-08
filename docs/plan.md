@@ -59,3 +59,17 @@ Mu-Silicium (no 9611).
 Every tracker status names the phone model, the build, the date and the log line or
 observation. A build or host test never marks an area `works`. Images and videos
 are uploaded only after the user sees the file and caption.
+
+## Where this stands (2026-12-08)
+
+- **Base**: the tree is Scion's (`Scion-Project/scion-kernel`, every commit an ancestor) with this port on
+  top; `socs/exynos9611` and `devices/gta4xlwifi` are in `devices/manifest.conf` and pass
+  `tools/hakios-device.py check`.
+- **Step 0**: done host-side — the boot-log/panic-over-USB patches, the usblog listener and
+  `gta4xltool` (`doctor`, `bootlog`, `dtb`) are in the tree.
+- **Step 1**: the firmware platform exists (`devices/gta4xlwifi/uefi/`, from the A51's `S5E9611Pkg` and
+  `a51Pkg`, with this tablet's memory map, panel size, SMBIOS and boot-image layout read from its own
+  partitions) but **has not been compiled**: no Mu-Silicium checkout or vendor `Binaries/` on this disk.
+  Nothing has been written to BOOT.
+- Next: the first UEFI build, then TWRP backups of Boot/Recovery/EFS/EFS-sec, then the first BOOT write
+  with Odin/Heimdall — each of those after an explicit yes.

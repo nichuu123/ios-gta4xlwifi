@@ -1,0 +1,46 @@
+#
+# Samsung Galaxy Tab S6 Lite (2020) Wi-Fi (SM-P610, gta4xlwifi, Exynos 9611)
+#
+# Boot image layout read from this tablet's own boot partition (S-Boot's Android boot image, header v2:
+# kernel 0x10008000, ramdisk 0x11000000, tags 0x10000100, page 2048, base 0x10000000). The DTB the shim
+# appends is extracted from that same partition by the builder, not carried here: it is the vendor's.
+# `gta4xltool dtb` writes it to Resources/DTBs/gta4xlwifi.dtb (see ../README.md).
+#
+
+#
+# Boot Shim Configs
+#
+[boot_shim]
+requires_kernel_header = true
+
+#
+# UEFI FD Configs
+# 0xA0000000 + 2 MiB: inside DDR bank 0 (0x80000000-0xBAB00000 per /proc/iomem), above S-Boot's
+# sec_debug logs (0x91200000-0x91B88000) and below nothing else of the bootloader's.
+#
+[uefi_fd]
+base = 0xA0000000
+size = 0x200000
+
+#
+# Android Boot Image Kernel Configs
+#
+[boot_image_kernel]
+kernel_compression = "none"
+append_dtb         = false
+
+#
+# Android Boot Image Configs
+# os_version/os_patch_level are written by this port (Android 16 base); the tablet's own image leaves
+# the name and the command line empty, which the shim does the same way.
+#
+[boot_image]
+dtb            = "Resources/DTBs/gta4xlwifi.dtb"
+header_version = 2
+base           = "0x10000000"
+kernel_offset  = "0x00008000"
+ramdisk_offset = "0x01000000"
+tags_offset    = "0x00000100"
+dtb_offset     = "0x00000000"
+os_version     = "16.0.0"
+os_patch_level = "2026-08"

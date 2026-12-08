@@ -13,6 +13,9 @@
 //!     `log summary|timeline|panic` (the session's own analysis) and
 //!     `sym kernel` (kernel panic symbolizer).
 //!
+//! Its own commands are the ones neither tool has: `dtb` (the tablet's device trees, out of its own boot
+//! and dtbo partitions) and `doctor`.
+//!
 //! Licence: MIT. `clap` is MIT/Apache-2.0.
 
 use std::env;
@@ -96,6 +99,16 @@ enum Cmd {
     },
     /// Show which wrapped tools are installed and usable.
     Doctor,
+    /// Extract this tablet's own device trees: the base DTB out of its boot partition and every blob out of
+    /// its dtbo partition (panel, touch, keys). Read-only; needs adb and root (recovery is enough).
+    Dtb {
+        /// Where to write them (default: where gta4xlwifi.toml looks for the boot image's DTB).
+        #[arg(
+            long,
+            default_value = "devices/gta4xlwifi/uefi/files/Resources/DTBs"
+        )]
+        out: PathBuf,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -112,6 +125,7 @@ fn main() -> std::process::ExitCode {
         Cmd::Ctl { args } => ctl(args),
         Cmd::Phone { args } => phone(args),
         Cmd::Doctor => doctor(),
+        Cmd::Dtb { out } => dtb(&out),
     };
     std::process::ExitCode::from(code.clamp(0, 255) as u8)
 }
@@ -491,4 +505,127 @@ fn doctor() -> i32 {
         eprintln!("\n(the op10tool install note: use the path install — the repo's UniXNU submodule does not fetch.)");
     }
     if missing == 3 { 1 } else { 0 }
+}
+
+/* ------------------------------------------------------------------ */
+/* dtb: the tablet's own device trees                                  */
+/* ------------------------------------------------------------------ */
+
+/// S-Boot's Android boot image, which carries the base device tree, and the DTBO table (panel, touch, keys).
+const BOOT_PART: &str = "/dev/block/by-name/boot";
+const DTBO_PART: &str = "/dev/block/by-name/dtbo";
+const FDT_MAGIC: [u8; 4] = [0xd0, 0x0d, 0xfe, 0xed];
+const BOOT_MAGIC: &[u8; 8] = b"ANDROID!";
+
+/// Every flattened device tree in `buf`, as (offset, size): the magic, then the tree's own totalsize.
+fn fdt_blobs(buf: &[u8]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i + 8 <= buf.len() {
+        if buf[i..i + 4] == FDT_MAGIC {
+            let total = u32::from_be_bytes([buf[i + 4], buf[i + 5], buf[i + 6], buf[i + 7]]) as usize;
+            if total >= 0x100 && i + total <= buf.len() {
+                found.push((i, total));
+                i += total;
+                continue;
+            }
+        }
+        i += 4;
+    }
+    found
+}
+
+fn le32(buf: &[u8], off: usize) -> Option<u32> {
+    buf.get(off..off + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn pull(part: &str, dst: &Path) -> bool {
+    let mut cmd = Command::new(ADB);
+    cmd.arg("pull").arg(part).arg(dst);
+    run(cmd) == 0 && dst.is_file()
+}
+
+fn dtb(out: &Path) -> i32 {
+    let tmp = env::temp_dir().join(format!("gta4xltool-dtb-{}", std::process::id()));
+    if let Err(e) = fs::create_dir_all(&tmp) {
+        eprintln!("gta4xltool: cannot make {}: {e}", tmp.display());
+        return 1;
+    }
+    let boot_path = tmp.join("boot.img");
+    let dtbo_path = tmp.join("dtbo.img");
+    println!("gta4xltool dtb — reading the tablet's own partitions (read-only)");
+    if !pull(BOOT_PART, &boot_path) {
+        eprintln!("gta4xltool: cannot read {BOOT_PART} (adb needs a device, and root: recovery is enough)");
+        return 1;
+    }
+    if !pull(DTBO_PART, &dtbo_path) {
+        eprintln!("gta4xltool: cannot read {DTBO_PART}");
+        return 1;
+    }
+    let boot = match fs::read(&boot_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("gta4xltool: cannot read {}: {e}", boot_path.display());
+            return 1;
+        }
+    };
+    let dtbo = match fs::read(&dtbo_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("gta4xltool: cannot read {}: {e}", dtbo_path.display());
+            return 1;
+        }
+    };
+
+    // The Android boot image header (v0..v2 share these first fields) says where S-Boot loads what, which is
+    // exactly what [boot_image] in gta4xlwifi.toml has to match.
+    if boot.len() >= 48 && &boot[..8] == BOOT_MAGIC {
+        let page = le32(&boot, 36).unwrap_or(0);
+        let version = le32(&boot, 40).unwrap_or(0);
+        let kernel = le32(&boot, 12).unwrap_or(0);
+        let ramdisk = le32(&boot, 20).unwrap_or(0);
+        let tags = le32(&boot, 28).unwrap_or(0);
+        println!(
+            "  boot     header v{version}, page {page}, base {:#010x} (kernel {:#010x}, ramdisk {:#010x}, tags {:#010x})",
+            kernel & !0x000f_ffff,
+            kernel,
+            ramdisk,
+            tags
+        );
+    } else {
+        eprintln!("gta4xltool: {BOOT_PART} is not an Android boot image (no ANDROID! magic)");
+        return 1;
+    }
+
+    let base = fdt_blobs(&boot);
+    if base.is_empty() {
+        eprintln!("gta4xltool: no device tree in the boot image");
+        return 1;
+    }
+    if let Err(e) = fs::create_dir_all(out) {
+        eprintln!("gta4xltool: cannot make {}: {e}", out.display());
+        return 1;
+    }
+    let target = out.join("gta4xlwifi.dtb");
+    if let Err(e) = fs::write(&target, &boot[base[0].0..base[0].0 + base[0].1]) {
+        eprintln!("gta4xltool: cannot write {}: {e}", target.display());
+        return 1;
+    }
+    println!("  dtb      {} ({} bytes) ← the boot image", target.display(), base[0].1);
+
+    let overlays = fdt_blobs(&dtbo);
+    for (n, (off, size)) in overlays.iter().enumerate() {
+        let p = out.join(format!("gta4xlwifi-dtbo-{n}.dtb"));
+        if let Err(e) = fs::write(&p, &dtbo[*off..*off + *size]) {
+            eprintln!("gta4xltool: cannot write {}: {e}", p.display());
+            return 1;
+        }
+        println!("  dtbo     {} ({size} bytes)", p.display());
+    }
+    if overlays.is_empty() {
+        eprintln!("gta4xltool: no device trees in the dtbo partition");
+    }
+    let _ = fs::remove_dir_all(&tmp);
+    0
 }

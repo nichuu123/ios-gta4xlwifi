@@ -34,6 +34,9 @@ under which licence. See `REFS.md` for the exact commits.
   — Project Mu UEFI for ARM64 devices; `S5E9810Pkg` is the shape `S5E9610Pkg`
   follows.
 - **Sota4Ever/Mu-Silicium** — `Silicon/Samsung/S5E9610Pkg` (Exynos 9610/9611).
+- **`devices/gta4xlwifi/uefi/files/`** carries the A51 port's `Silicon/Samsung/S5E9611Pkg` verbatim and its
+  `a51Pkg`'s DSC/FDF/build definition/keypad library adapted (names, panel size, SMBIOS, memory map,
+  boot-image layout); `uefi/README.md` there lists every change.
 
 ## Device research
 
