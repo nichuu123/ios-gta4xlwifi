@@ -1,3 +1,70 @@
+# ios-gta4xlwifi
+
+**Apple's open-source XNU (iOS 16.5 line) on the Samsung Galaxy Tab S6 Lite Wi-Fi
+2020** — `gta4xlwifi`, SM-P610, Exynos 9611, Mali-G72 MP3.
+
+Status: **bring-up, pre-first-boot.** The device is unlocked and mapped; no image
+has been written to the tablet yet. See `docs/hardware.md` for what the hardware
+actually is (read from the device, 2026-12-08) and `REFS.md` for every repository
+this port builds on.
+
+Progress is tracked per area on the iOSOnAnd tracker:
+**https://hackios.appaiproxy.com/device/tab-s6-lite** — `boot`, `gpu` and `wifi`
+are `in-progress`; everything else is honestly `missing` until it runs on the tablet.
+
+> Samsung devices have no `fastboot boot`: the boot chain is
+> `S-Boot → BOOT (shim) → UEFI → xnuloader → XNU`, written with Odin/Heimdall or
+> from TWRP. Installing an iOS root **erases Android's user data**. Nothing of
+> Apple's or of any vendor's firmware is in this repository; you lay out the iOS
+> userland yourself from an IPSW you obtain.
+
+## Base and references
+
+| | |
+| --- | --- |
+| Base project | [Scion](https://github.com/Scion-Project/scion-kernel) — native XNU on Exynos, installed from TWRP, one tree for iOS 16.5 and iOS 27 |
+| Same SoC (Exynos 9611, Mali-G72 MP3) | [AnkitChoudhary-1/Hakios-Galaxy-A515F](https://github.com/AnkitChoudhary-1/Hakios-Galaxy-A515F) — `S5E9611Pkg` UEFI, DECON/DSIM, Exynos UFS + PHY cal, `hakios.a51gpu.c` + `hakios.mali.cpp` (Panfrost), `hakios.a51wifi.c` (SLSI/SCSC) |
+| UEFI silicon | [Sota4Ever/Mu-Silicium](https://github.com/Sota4Ever/Mu-Silicium) `S5E9610Pkg` (Exynos 9610/9611) |
+| Mali reference | [olivia-hye/scion-greatlte](https://github.com/olivia-hye/scion-greatlte) (Note8, 56 fps, DECON zero-copy, HakiosMetal) and [danstronics/ios-s9plus-exynos](https://github.com/danstronics/ios-s9plus-exynos) (S9+, Mali-G72 GLES) |
+| This tablet, other attempts | [c12n/ios-gta4xlwifi](https://github.com/c12n/ios-gta4xlwifi) (ios-sweet-style, Gate 0 hardware map) |
+| SoC cross-check | [JexOpy/UniXNU-exynos9611-common](https://github.com/JexOpy/UniXNU-exynos9611-common) |
+
+## Layout
+
+```
+docs/hardware.md        what the tablet is, read off the device
+REFS.md                 every repo, branch and commit this port uses
+patches/bootlog/        boot-log and panic patches + USB console docs (iOSPlus10)
+tools/gta4xltool/       the one debug CLI (wraps op10tool and oneios-tool)
+devices/gta4xlwifi/     the device repository (device.conf and, later, uefi/ and shim/)
+```
+
+## Debugging
+
+```
+gta4xltool doctor          # what is installed, what adb sees
+gta4xltool boot-log        # capture and decode the last boot
+gta4xltool log --follow    # live console (UDP 5140 native, adb xnuhost.log hosted)
+gta4xltool panic           # last panic from pstore / last_kmsg
+gta4xltool ctl ...         # USB command server
+```
+
+Boot debugging is wired in **before** the first boot on purpose: a boot that hangs
+must be readable rather than guessed at. The patches in `patches/bootlog/` keep the
+last console on userdata and keep USB alive through a panic.
+
+## Licence and credit
+
+Port files: MIT unless a file says otherwise. Imported and reused code keeps its own
+licence (Scion/HakiOS MIT with the XNU patch series under APSL-2.0, Mu-Silicium
+BSD-2-Clause-Patent, Mesa MIT, Linux drivers GPL-2.0 as references only). See
+`REFS.md` for attribution. This is an independent research project, not affiliated
+with or endorsed by Apple or Samsung.
+
+---
+
+# Scion (the upstream project this port derives from, README kept verbatim)
+
 # Scion
 
 English · [中文](README.zh.md) · [Українська](README.uk.md)

@@ -1,0 +1,7 @@
+# Scion/HakiOS defconfig for the Samsung Galaxy Tab S6 Lite (2020) Wi-Fi (gta4xlwifi, SM-P610,
+# Exynos 9611) on the ios-16.5 profile (xnu-8796, the iPhone X userland this port targets).
+#
+# The SoC's layer comes first, then this device's own.
+#include common_defconfig
+#include exynos9611.config
+#include gta4xlwifi.config

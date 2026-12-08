@@ -1,0 +1,10 @@
+[package]
+name = "gta4xltool"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "One debug entry point for the Galaxy Tab S6 Lite (gta4xlwifi) XNU port: boot log, panic, live console, USB ctl and adb image staging, wrapping op10tool and oneios-tool"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
