@@ -546,6 +546,55 @@ fn pull(part: &str, dst: &Path) -> bool {
     run(cmd) == 0 && dst.is_file()
 }
 
+/// The boot image's DTB section: (offset, length, is a Samsung DT table). Android v2 puts it after the header
+/// page, the kernel, the ramdisk, the second stage and the recovery dtbo; Samsung leaves dtb_size at 0 in the
+/// header, so its length comes from the table's own header when it is one.
+fn boot_image_dtb_section(boot: &[u8]) -> Option<(usize, usize, bool)> {
+    const SAMSUNG_TABLE: [u8; 4] = [0xd7, 0xb7, 0xab, 0x1e];
+    let page = le32(boot, 36)? as usize;
+    if page == 0 {
+        return None;
+    }
+    let mut off = page;
+    for field in [8usize, 16, 24] {
+        let size = le32(boot, field)? as usize;
+        off += size.div_ceil(page) * page;
+    }
+    let declared = if boot.len() >= 1636 { le32(boot, 1632)? as usize } else { 0 };
+    // Walk forward a page at a time: the recovery dtbo (v2, may be present) and padding sit in between.
+    let mut cursor = off;
+    let limit = (off + 8 * 1024 * 1024).min(boot.len());
+    while cursor + 8 <= limit {
+        if boot[cursor..cursor + 4] == SAMSUNG_TABLE {
+            let total = u32::from_be_bytes([
+                boot[cursor + 4],
+                boot[cursor + 5],
+                boot[cursor + 6],
+                boot[cursor + 7],
+            ]) as usize;
+            if total >= 0x20 && cursor + total <= boot.len() {
+                return Some((cursor, total, true));
+            }
+        }
+        if boot[cursor..cursor + 4] == FDT_MAGIC {
+            let total = u32::from_be_bytes([
+                boot[cursor + 4],
+                boot[cursor + 5],
+                boot[cursor + 6],
+                boot[cursor + 7],
+            ]) as usize;
+            if total >= 0x100 && cursor + total <= boot.len() {
+                return Some((cursor, total, false));
+            }
+        }
+        if declared > 0 && cursor == off {
+            return Some((cursor, declared, false));
+        }
+        cursor += page;
+    }
+    None
+}
+
 fn dtb(out: &Path) -> i32 {
     let tmp = env::temp_dir().join(format!("gta4xltool-dtb-{}", std::process::id()));
     if let Err(e) = fs::create_dir_all(&tmp) {
@@ -613,6 +662,26 @@ fn dtb(out: &Path) -> i32 {
         return 1;
     }
     println!("  dtb      {} ({} bytes) ← the boot image", target.display(), base[0].1);
+
+    // S-Boot does not read a bare FDT out of the boot image's DTB section: it reads Samsung's DT *table*
+    // (magic d7b7ab1e, the same format as the dtbo partition), which is what the stock image carries there and
+    // what [boot_image] dtb must point at for the image to be one S-Boot accepts. Take that section verbatim.
+    let dtb_section = boot_image_dtb_section(&boot);
+    match dtb_section {
+        Some((off, len, samsung_table)) => {
+            let p = out.join("gta4xlwifi-dtb-table.bin");
+            if let Err(e) = fs::write(&p, &boot[off..off + len]) {
+                eprintln!("gta4xltool: cannot write {}: {e}", p.display());
+                return 1;
+            }
+            println!(
+                "  dtb tbl  {} ({len} bytes, {}) ← the boot image's DTB section, for mkbootimg --dtb",
+                p.display(),
+                if samsung_table { "Samsung DT table d7b7ab1e" } else { "not a Samsung table" }
+            );
+        }
+        None => eprintln!("gta4xltool: the boot image has no DTB section"),
+    }
 
     let overlays = fdt_blobs(&dtbo);
     for (n, (off, size)) in overlays.iter().enumerate() {

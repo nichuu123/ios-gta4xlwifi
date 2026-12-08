@@ -67,9 +67,14 @@ are uploaded only after the user sees the file and caption.
   `tools/hakios-device.py check`.
 - **Step 0**: done host-side — the boot-log/panic-over-USB patches, the usblog listener and
   `gta4xltool` (`doctor`, `bootlog`, `dtb`) are in the tree.
-- **Step 1**: the firmware platform exists (`devices/gta4xlwifi/uefi/`, from the A51's `S5E9611Pkg` and
-  `a51Pkg`, with this tablet's memory map, panel size, SMBIOS and boot-image layout read from its own
-  partitions) but **has not been compiled**: no Mu-Silicium checkout or vendor `Binaries/` on this disk.
-  Nothing has been written to BOOT.
-- Next: the first UEFI build, then TWRP backups of Boot/Recovery/EFS/EFS-sec, then the first BOOT write
-  with Odin/Heimdall — each of those after an explicit yes.
+- **Step 1**: the firmware **compiles**. `devices/gta4xlwifi/uefi/apply.sh` onto Mu-Silicium (EDK2, CLANGPDB,
+  LLVM 23.1.6) gives `PROGRESS - Success`, 62 images verified, and `Mu-gta4xlwifi.img` (2,238,464 bytes, boot
+  image v2, page 2048) whose DTB section is this tablet's own Samsung DT table, byte-identical. Two real
+  failures came out of it and are fixed in the tree (missing Mono for EDK2's NuGet step; HakiOS's
+  `UsbDeviceBridgeDxe`, which upstream does not have — so this firmware has no USB device interface yet).
+  `devices/gta4xlwifi/uefi/README.md` has the details.
+- **Not** done: nothing written to the tablet, no BOOT write, no flash. Next: TWRP backups of
+  Boot/Recovery/EFS/EFS-sec, then the first BOOT write with Odin/Heimdall — each after an explicit yes.
+- **Not** started: the payload (xnuloader + XNU) and the XNU drivers for this board (DECON/DSIM, UFS, touch,
+  Mali, WLBT). A compiling firmware is the floor of the boot chain, not a boot: SpringBoard needs all of those
+  plus an IPSW-built userland and an installed iOS root on `userdata`.

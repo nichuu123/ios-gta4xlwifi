@@ -2,9 +2,12 @@
 # Samsung Galaxy Tab S6 Lite (2020) Wi-Fi (SM-P610, gta4xlwifi, Exynos 9611)
 #
 # Boot image layout read from this tablet's own boot partition (S-Boot's Android boot image, header v2:
-# kernel 0x10008000, ramdisk 0x11000000, tags 0x10000100, page 2048, base 0x10000000). The DTB the shim
-# appends is extracted from that same partition by the builder, not carried here: it is the vendor's.
-# `gta4xltool dtb` writes it to Resources/DTBs/gta4xlwifi.dtb (see ../README.md).
+# kernel 0x10008000, ramdisk 0x11000000, tags 0x10000100, page 2048, base 0x10000000).
+#
+# The DTB section is not a bare FDT: S-Boot reads Samsung's DT *table* there (magic d7b7ab1e, the format the
+# dtbo partition uses too), which is what that image carries. `gta4xltool dtb` pulls it out verbatim as
+# Resources/DTBs/gta4xlwifi-dtb-table.bin (and the inner FDT as gta4xlwifi.dtb, for reading). Neither is
+# carried in this repository: it is the vendor's.
 #
 
 #
@@ -35,7 +38,7 @@ append_dtb         = false
 # the name and the command line empty, which the shim does the same way.
 #
 [boot_image]
-dtb            = "Resources/DTBs/gta4xlwifi.dtb"
+dtb            = "Resources/DTBs/gta4xlwifi-dtb-table.bin"
 header_version = 2
 base           = "0x10000000"
 kernel_offset  = "0x00008000"

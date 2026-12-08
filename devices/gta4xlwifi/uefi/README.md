@@ -77,14 +77,44 @@ read.)
 
 ## Building
 
-`uefi/apply.sh` needs what every Scion device's UEFI needs and no more: `uefi/` (the Mu-Silicium checkout
-with HakiOS's changes) at the repository root, EDK2's `stuart` toolchain, and the vendor drivers the UEFI
-tree expects under `Binaries/` — extracted from your own tablet, never tracked.
+`apply.sh` overlays this directory onto the Mu-Silicium tree at `uefi/` (repository root) and builds:
 
 ```sh
-devices/gta4xlwifi/uefi/apply.sh      # → SILICIUM_UEFI.fd
+tools/uefi-setup.sh                     # once: Mu-Silicium --recursive + EDK2's stuart in .venv-uefi
+. .venv-uefi/bin/activate
+export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+devices/gta4xlwifi/uefi/apply.sh        # → uefi/Mu-gta4xlwifi.img
 ```
 
-**What has not happened yet:** this platform has not been compiled. There is no Mu-Silicium checkout on
-this disk and no `Binaries/` from this tablet, so the first build is the first test — and before any of it
-is written to BOOT, TWRP backups of Boot, Recovery, EFS and EFS-sec (docs/plan.md).
+The vendor `Binaries/` (Samsung's own DXEs: GpioDxe, SpeedyDxe, PmicDxe, UfsDxe, UsbfnDwc3Dxe, RngDxe…) come
+with Mu-Silicium's `Binaries` submodule, which is not this repository's to distribute; a build without them
+fails at the DSC, not at link time.
+
+### The build that ran (2026-12-08)
+
+`PROGRESS - Success`, 62 images verified, `Build/gta4xlwifiPkg/RELEASE_CLANGPDB/FV/FVMAIN_COMPACT.Fv`
+489,224 of 2,097,152 bytes used, wrapped into `Mu-gta4xlwifi.img` (2,238,464 bytes): Android boot image
+header v2, page 2048, kernel at `0x10008000`, and the tablet's own Samsung DT table
+(`d7b7ab1e…`, 134,936 bytes, byte-identical to the one in its `boot` partition) in the DTB section. Host:
+clang/LLVM 23.1.6, lld, `aarch64-linux-gnu` binutils 2.47, iasl, Python 3.15 with `edk2-pytool-extensions`
+0.31.4, Mono 6.14.1.
+
+Two real failures came out of it, both fixed here:
+
+1. **Mono missing** — EDK2's environment aborts before compiling: `Mono is required to run NuGet …
+   Failed to fetch NugetDependency: mu_nasm`. Fixed by installing `mono-devel`/`nuget` (tools/uefi-setup.sh
+   now checks for it).
+2. **`SiliciumPkg/Drivers/UsbDeviceBridgeDxe` does not exist upstream** — it is HakiOS-on-Top's
+   fastboot-over-USB bridge, which the A51's `DXE.inc`/DSC carried. The build stopped with
+   `Failed to convert Edk2Relative Path to an Absolute Path … UsbDeviceBridgeDxe.inf` (and then
+   `TypeError: _path_normpath` inside EDK2's OverrideValidation plugin). It is dropped from both files
+   here, so this firmware has **no USB device interface**: xnuloader's fastboot subset needs that bridge
+   ported (`SiliciumPkg/Drivers/UsbMsdDxe` is the nearest upstream module) before it can be used.
+
+Also corrected while checking the image: the boot image's DTB section is S-Boot's **DT table**, not a bare
+FDT, so `gta4xltool dtb` now writes `gta4xlwifi-dtb-table.bin` (the section verbatim) next to the inner
+`gta4xlwifi.dtb`, and `gta4xlwifi.toml` points `[boot_image] dtb` at the table. Before that the image carried
+the inner FDT and would not have been what S-Boot reads.
+
+**What has still not happened:** nothing was written to the tablet — no BOOT write, no flash. And a firmware
+image is not a boot: the payload (xnuloader + XNU) and the XNU drivers for this board do not exist yet.

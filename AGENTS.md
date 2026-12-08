@@ -65,6 +65,7 @@ gta4xltool panic [--symbolize] fetch (and symbolize) the last panic
 gta4xltool log --follow        live console: UDP 5140 over USB, or adb xnuhost.log
 gta4xltool ctl ...             USB command server (op10tool ctl)
 gta4xltool phone ...           stage/check images over adb
+gta4xltool dtb                 this tablet's DTB + Samsung DT table, out of its own partitions
 gta4xltool doctor              which wrapped tools are installed and usable
 ```
 

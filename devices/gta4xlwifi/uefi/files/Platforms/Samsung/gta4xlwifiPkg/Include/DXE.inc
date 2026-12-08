@@ -33,7 +33,6 @@
   INF SamsungPkg/Drivers/UfsDxe/UfsDxe.inf
 
   INF SamsungPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
-  INF SiliciumPkg/Drivers/UsbDeviceBridgeDxe/UsbDeviceBridgeDxe.inf
 
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
   INF FatPkg/EnhancedFatDxe/Fat.inf
