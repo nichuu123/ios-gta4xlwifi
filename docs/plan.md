@@ -71,8 +71,10 @@ are uploaded only after the user sees the file and caption.
   LLVM 23.1.6) gives `PROGRESS - Success`, 62 images verified, and `Mu-gta4xlwifi.img` (2,238,464 bytes, boot
   image v2, page 2048) whose DTB section is this tablet's own Samsung DT table, byte-identical. Two real
   failures came out of it and are fixed in the tree (missing Mono for EDK2's NuGet step; HakiOS's
-  `UsbDeviceBridgeDxe`, which upstream does not have — so this firmware has no USB device interface yet).
-  `devices/gta4xlwifi/uefi/README.md` has the details.
+  `UsbDeviceBridgeDxe`, which upstream does not have and which is now ported into
+  `devices/gta4xlwifi/uefi/files/Silicon/Silicium/`, so the firmware publishes Qualcomm's USB device protocol
+  over Samsung's USBFN driver — 63 images verified, FVMAIN 99 % full). Nothing of that has been tried on real
+  USB hardware. `devices/gta4xlwifi/uefi/README.md` has the details.
 - **Not** done: nothing written to the tablet, no BOOT write, no flash. Next: TWRP backups of
   Boot/Recovery/EFS/EFS-sec, then the first BOOT write with Odin/Heimdall — each after an explicit yes.
 - **Not** started: the payload (xnuloader + XNU) and the XNU drivers for this board (DECON/DSIM, UFS, touch,

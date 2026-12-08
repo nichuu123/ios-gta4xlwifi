@@ -29,6 +29,10 @@ fi
 
 install -d "$uefi/Silicon/Samsung" "$uefi/Platforms/Samsung" "$uefi/Resources/Configs" "$uefi/Resources/DTBs"
 cp -a "$here/files/Silicon/Samsung/S5E9611Pkg" "$uefi/Silicon/Samsung/"
+# Modules upstream Mu-Silicium does not carry (HakiOS's Qualcomm USB device bridge); they land in Samsung's
+# Silicon/Silicium package, where upstream's DXE.inc already looks for the SoC's own drivers.
+install -d "$uefi/Silicon/Silicium/SiliciumPkg/Drivers"
+cp -a "$here/files/Silicon/Silicium/SiliciumPkg/Drivers/." "$uefi/Silicon/Silicium/SiliciumPkg/Drivers/"
 cp -a "$here/files/Platforms/Samsung/gta4xlwifiPkg" "$uefi/Platforms/Samsung/"
 cp -a "$here/files/Resources/Configs/gta4xlwifi.toml" "$uefi/Resources/Configs/"
 cp -a "$here/files/Resources/DTBs/." "$uefi/Resources/DTBs/"

@@ -92,8 +92,8 @@ fails at the DSC, not at link time.
 
 ### The build that ran (2026-12-08)
 
-`PROGRESS - Success`, 62 images verified, `Build/gta4xlwifiPkg/RELEASE_CLANGPDB/FV/FVMAIN_COMPACT.Fv`
-489,224 of 2,097,152 bytes used, wrapped into `Mu-gta4xlwifi.img` (2,238,464 bytes): Android boot image
+`PROGRESS - Success`, 63 images verified, `Build/gta4xlwifiPkg/RELEASE_CLANGPDB/FV/FVMAIN_COMPACT.Fv`
+490,288 of 2,097,152 bytes used, wrapped into `Mu-gta4xlwifi.img` (2,238,464 bytes): Android boot image
 header v2, page 2048, kernel at `0x10008000`, and the tablet's own Samsung DT table
 (`d7b7ab1e…`, 134,936 bytes, byte-identical to the one in its `boot` partition) in the DTB section. Host:
 clang/LLVM 23.1.6, lld, `aarch64-linux-gnu` binutils 2.47, iasl, Python 3.15 with `edk2-pytool-extensions`
@@ -104,17 +104,43 @@ Two real failures came out of it, both fixed here:
 1. **Mono missing** — EDK2's environment aborts before compiling: `Mono is required to run NuGet …
    Failed to fetch NugetDependency: mu_nasm`. Fixed by installing `mono-devel`/`nuget` (tools/uefi-setup.sh
    now checks for it).
-2. **`SiliciumPkg/Drivers/UsbDeviceBridgeDxe` does not exist upstream** — it is HakiOS-on-Top's
-   fastboot-over-USB bridge, which the A51's `DXE.inc`/DSC carried. The build stopped with
-   `Failed to convert Edk2Relative Path to an Absolute Path … UsbDeviceBridgeDxe.inf` (and then
-   `TypeError: _path_normpath` inside EDK2's OverrideValidation plugin). It is dropped from both files
-   here, so this firmware has **no USB device interface**: xnuloader's fastboot subset needs that bridge
-   ported (`SiliciumPkg/Drivers/UsbMsdDxe` is the nearest upstream module) before it can be used.
+2. **`SiliciumPkg/Drivers/UsbDeviceBridgeDxe` does not exist upstream.** The A51's `DXE.inc`/DSC named it
+   and the build stopped with `Failed to convert Edk2Relative Path to an Absolute Path … UsbDeviceBridgeDxe.inf`
+   (then `TypeError: _path_normpath` inside EDK2's OverrideValidation plugin). It is now **ported in**: see the
+   next section.
 
 Also corrected while checking the image: the boot image's DTB section is S-Boot's **DT table**, not a bare
 FDT, so `gta4xltool dtb` now writes `gta4xlwifi-dtb-table.bin` (the section verbatim) next to the inner
 `gta4xlwifi.dtb`, and `gta4xlwifi.toml` points `[boot_image] dtb` at the table. Before that the image carried
 the inner FDT and would not have been what S-Boot reads.
+
+### USB device bridge (ported 2026-12-08)
+
+The loader HakiOS uses speaks Qualcomm's `EFI_USB_DEVICE_PROTOCOL` (its polled USB device interface), which on
+Snapdragon phones the vendor's `UsbDeviceDxe` provides. On Exynos only the standard
+`EFI_USBFN_IO_PROTOCOL` exists — SamsungPkg's `UsbfnDwc3Dxe` (its INF says `## PRODUCES`, and the driver
+installs it at `UsbfnDwc3Dxe.c:994`). HakiOS's bridge sits between the two, and it is carried here at
+`files/Silicon/Silicium/SiliciumPkg/Drivers/UsbDeviceBridgeDxe/` (BSD-2-Clause-Patent, from the A51 port),
+which `apply.sh` installs into `uefi/Silicon/Silicium/` — the one place upstream has no such module.
+
+What it does, and what each piece is checked against:
+
+| Function | Behaviour |
+| --- | --- |
+| `StartEx` | locates `EFI_USBFN_IO_PROTOCOL`, builds an `EFI_USB_DEVICE_INFO` from the loader's descriptor set (first configuration, first interface, up to eight bulk endpoints), `StartController` + `ConfigureEnableEndpoints` |
+| `HandleEvent` | polls the controller; answers endpoint 0 itself (GET_DESCRIPTOR/GET_STATUS/GET_CONFIG/GET_INTERFACE/SET_CONFIG/CLEAR_FEATURE, stall on anything else), reports SET_CONFIGURATION as connected and a bus reset/detach as disconnected, and passes each transfer completion back by endpoint address (`0x81` IN, `0x01` OUT) |
+| `Send` / `AbortXfer` / stall / buffers / `Stop` | straight pass-through to the USBFN driver |
+| descriptor set | the layout of open-source ABL's `QcomModulePkg/Include/Protocol/EFIUsbDevice.h` is restated in the driver, so no Qualcomm package is needed |
+
+Build evidence: the module compiles warning-free under the platform's `-Werror`, produces
+`Build/…/AARCH64/UsbDeviceBridgeDxe.efi` (5,120 bytes), and its FFS GUID
+`F06D2B50-D001-41CD-81C0-6AA62484FE39` is in `FVMAIN.Fv` next to `UsbfnDwc3Dxe`.
+`FVMAIN_COMPACT` grew 489,224 → 490,288 bytes (+1,064) and the verified-image count 62 → 63.
+
+Two things to keep in mind. **`FVMAIN` is 99 % full** (2,576,648 of 2,580,480 bytes, 3,832 free) — the next
+module added will need the FDF trimmed. And **none of this has touched a USB port**: DWC3 PHY setup, the
+endpoint addresses the loader asks for, and the host-side enumeration are all unproven until the image runs on
+the tablet, which it has not.
 
 **What has still not happened:** nothing was written to the tablet — no BOOT write, no flash. And a firmware
 image is not a boot: the payload (xnuloader + XNU) and the XNU drivers for this board do not exist yet.
