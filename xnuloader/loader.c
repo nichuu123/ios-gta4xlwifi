@@ -307,6 +307,7 @@ clean_dcache(uint64_t start, uint64_t end)
 #include "platforms/starlte.c"
 #include "platforms/star2lte.c"
 #include "platforms/crownlte.c"
+#include "platforms/gta4xlwifi.c"
 #include "platforms/frankel.c"
 #include "platforms/qemu_lga.c"
 
@@ -318,6 +319,7 @@ clean_dcache(uint64_t start, uint64_t end)
 static const struct platform *const platforms[] = {
 	&platform_redwood,
 	&platform_starlte,
+	&platform_gta4xlwifi,
 	&platform_frankel,
 	&platform_qemu_lga,
 };
@@ -2313,25 +2315,37 @@ load_payload_from_volume(void)
 	 */
 	pages = PAYLOAD_MAX_SIZE / 0x1000;
 	if (EFI_ERROR(BS->allocate_pages(2 /* AllocateAddress */, 2 /* EfiLoaderData */, pages, &address))) {
-		volume_payload_note = "the payload region is not free (the firmware keeps it reserved)";
-		goto close;
+		/*
+		 * PAYLOAD_BASE is not free on every board: on the Galaxy S9 it is its CP window, on the Tab S6 Lite it is
+		 * inside the firmware's modem_if reservation. Ask UEFI for any 64 MiB instead and make that the payload's
+		 * region; the kernel's own window is chosen after this, out of what is left (choose_window), so nothing
+		 * depends on where the payload sits.
+		 */
+		address = 0;
+		if (EFI_ERROR(BS->allocate_pages(1 /* AllocateAnyPages */, 2 /* EfiLoaderData */, pages, &address))) {
+			volume_payload_note = "no 64 MiB of free memory could be had for the payload";
+			goto close;
+		}
+		print("payload: %x..%x is not free; the payload goes to %x..%x instead\n", PAYLOAD_BASE,
+		    PAYLOAD_BASE + PAYLOAD_MAX_SIZE - 1, address, address + PAYLOAD_MAX_SIZE - 1);
 	}
+	payload_base = address;
 	while (done < size) {
 		uint64_t chunk = size - done < 0x100000ULL ? size - done : 0x100000ULL;       /* 1 MiB at a time */
 
-		if (EFI_ERROR(file->read(file, &chunk, (void *)(uintptr_t)(PAYLOAD_BASE + done))) || chunk == 0) {
+		if (EFI_ERROR(file->read(file, &chunk, (void *)(uintptr_t)(payload_base + done))) || chunk == 0) {
 			volume_payload_note = "\\EFI\\hakios\\payload.bin could not be read to its end";
 			/* what was read stays in memory after the pages are given back: without this, the first MiB's XNUP
 			 * header would still be there and a half-read payload would be taken for a whole one */
-			((volatile struct payload_header *)PAYLOAD_BASE)->magic = 0;
-			BS->free_pages(PAYLOAD_BASE, pages);
+			((volatile struct payload_header *)payload_base)->magic = 0;
+			BS->free_pages(payload_base, pages);
 			goto close;
 		}
 		done += chunk;
 	}
-	if (((const struct payload_header *)PAYLOAD_BASE)->magic != PAYLOAD_MAGIC) {
+	if (((const struct payload_header *)payload_base)->magic != PAYLOAD_MAGIC) {
 		volume_payload_note = "\\EFI\\hakios\\payload.bin is not a payload (no XNUP at its start)";
-		BS->free_pages(PAYLOAD_BASE, pages);
+		BS->free_pages(payload_base, pages);
 		goto close;
 	}
 	volume_payload_bytes = size;
