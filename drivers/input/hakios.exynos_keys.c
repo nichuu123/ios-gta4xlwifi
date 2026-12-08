@@ -34,8 +34,16 @@
 
 #define ALIVE_PA        EXYNOS_GPIO_ALIVE_PA    /* pinctrl@14050000: the ALIVE GPIO block */
 #define ALIVE_SIZE      0x1000
-#define BANK_GPA0       EXYNOS_KEYS_BANK_GPA0
-#define BANK_GPA2       EXYNOS_KEYS_BANK_GPA2
+/* The two banks this driver looks in, by the SoC's own names: the one the volume keys are in (BANK_A) and the one the
+ * power key is in (BANK_B). On the Galaxy S9 those are GPA0 and GPA2; on the Exynos 9611 tablet this was ported to, all
+ * three keys are on GPA1, so both names answer the same bank and the keys differ only by pin (tablet DT: gpa1-5/6/7). */
+#ifndef EXYNOS_KEYS_BANK_A
+/* a SoC that says nothing: its keys are where the 9810's are (GPA0 volume, GPA2 power) */
+#define EXYNOS_KEYS_BANK_A      EXYNOS_KEYS_BANK_GPA0
+#define EXYNOS_KEYS_BANK_B      EXYNOS_KEYS_BANK_GPA2
+#endif
+#define BANK_A          EXYNOS_KEYS_BANK_A
+#define BANK_B          EXYNOS_KEYS_BANK_B
 #define BANK_CON        0x00
 #define BANK_DAT        0x04
 
@@ -52,10 +60,18 @@ static struct key {
 	bool last;                      /* the previous look */
 	uint32_t presses;
 } keys[] = {
-	{ "power", BANK_GPA2, 4, HAKIOS_BUTTON_LOCK },
-	{ "volume-up", BANK_GPA0, 3, HAKIOS_BUTTON_VOLUME_UP },
-	{ "volume-down", BANK_GPA0, 4, HAKIOS_BUTTON_VOLUME_DOWN },
-	{ "bixby", BANK_GPA0, 6, HAKIOS_BUTTON_HOME },
+#ifdef EXYNOS_KEYS_ALL_ON_BANK_A
+	/* one bank for every key: this board's pins, as its own device tree gives them (gpa1-5 volume up, gpa1-6 volume
+	 * down, gpa1-7 power, all active low) */
+	{ "power", BANK_A, 7, HAKIOS_BUTTON_LOCK },
+	{ "volume-up", BANK_A, 5, HAKIOS_BUTTON_VOLUME_UP },
+	{ "volume-down", BANK_A, 6, HAKIOS_BUTTON_VOLUME_DOWN },
+#else
+	{ "power", BANK_B, 4, HAKIOS_BUTTON_LOCK },
+	{ "volume-up", BANK_A, 3, HAKIOS_BUTTON_VOLUME_UP },
+	{ "volume-down", BANK_A, 4, HAKIOS_BUTTON_VOLUME_DOWN },
+	{ "bixby", BANK_A, 6, HAKIOS_BUTTON_HOME },
+#endif
 };
 #define NKEYS (sizeof(keys) / sizeof(keys[0]))
 
@@ -69,19 +85,19 @@ rd(uint32_t off)
 
 /* held: the pin at 0 */
 static bool
-key_held(const struct key *k, uint32_t gpa0, uint32_t gpa2)
+key_held(const struct key *k, uint32_t bank_a, uint32_t bank_b)
 {
-	return (((k->bank == BANK_GPA0 ? gpa0 : gpa2) >> k->pin) & 1) == 0;
+	return (((k->bank == BANK_A ? bank_a : bank_b) >> k->pin) & 1) == 0;
 }
 
 static void
 keys_poll(void)
 {
-	uint32_t gpa0 = rd(BANK_GPA0 + BANK_DAT), gpa2 = rd(BANK_GPA2 + BANK_DAT);
+	uint32_t bank_a = rd(BANK_A + BANK_DAT), bank_b = rd(BANK_B + BANK_DAT);
 
 	for (unsigned i = 0; i < NKEYS; i++) {
 		struct key *k = &keys[i];
-		bool now = key_held(k, gpa0, gpa2);
+		bool now = key_held(k, bank_a, bank_b);
 
 		if (!k->usable) {
 			continue;
@@ -111,7 +127,7 @@ keys_poll(void)
 static void
 keys_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	uint32_t gpa0, gpa2;
+	uint32_t bank_a, bank_b;
 
 	alive = ml_io_map(ALIVE_PA, ALIVE_SIZE);
 	if (alive == 0) {
@@ -119,25 +135,27 @@ keys_thread(__unused void *arg, __unused wait_result_t wr)
 		thread_terminate(current_thread());
 		return;
 	}
-	gpa0 = rd(BANK_GPA0 + BANK_DAT);
-	gpa2 = rd(BANK_GPA2 + BANK_DAT);
+	bank_a = rd(BANK_A + BANK_DAT);
+	bank_b = rd(BANK_B + BANK_DAT);
 	for (unsigned i = 0; i < NKEYS; i++) {
 		struct key *k = &keys[i];
 		uint32_t con = (rd(k->bank + BANK_CON) >> (4 * k->pin)) & 0xf;
 
 		k->usable = con == 0x0 || con == 0xf;
-		k->last = key_held(k, gpa0, gpa2);
+		k->last = key_held(k, bank_a, bank_b);
 		k->live = k->usable && !k->last;
 		say("exynos_keys: %s: bank 0x%x pin %u, CON %x (%s), %s\n", k->name, k->bank, k->pin, con,
 		    con == 0 ? "input" : con == 0xf ? "interrupt" : "SOMETHING ELSE: not a key here, left alone",
 		    k->last ? "reads as held: believed once it has been seen released" : "released");
 	}
-	say("exynos_keys: watching every %u ms: power is the side button, Bixby the home button\n", POLL_MS);
+	say("exynos_keys: watching every %u ms: %u keys\n", POLL_MS, (unsigned)NKEYS);
 	for (unsigned tick = 1;; tick++) {
 		keys_poll();
 		if (tick % MINUTE_TICKS == 0) {
-			say("exynos_keys: a minute: presses power %u, volume-up %u, volume-down %u, bixby %u\n",
-			    keys[0].presses, keys[1].presses, keys[2].presses, keys[3].presses);
+			/* every key of this board's table, whichever ones it has */
+			for (unsigned i = 0; i < NKEYS; i++) {
+				say("exynos_keys: a minute: %s %u presses\n", keys[i].name, keys[i].presses);
+			}
 		}
 		delay_for_interval(POLL_MS, NSEC_PER_MSEC);
 	}

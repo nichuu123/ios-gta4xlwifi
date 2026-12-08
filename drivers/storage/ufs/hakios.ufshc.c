@@ -605,7 +605,15 @@ hc_dma_sync(const volatile void *p, size_t bytes)
 #define EXY_UNIPRO_SIZE         0x8000
 #define EXY_PMA_PA              ((uint64_t)EXYNOS_UFS_PMA_PA)   /* ufs-phy, 2 KB: the M-PHY's PMA */
 #define EXY_PMA_SIZE            0x800
+#ifdef EXYNOS_UFS_PMU_PHY_PA
 #define EXY_PMU_PHY_PA          ((uint64_t)EXYNOS_UFS_PMU_PHY_PA)   /* ufs-phy-sys: PMU UFS_PHY_CONTROL, bit 0 the isolation bypassed */
+#else
+/* A SoC whose PMU is a different block, with no verified offset for the UFS PHY inside it (the Exynos 9611: its PMU
+ * is at 0x11860000, not the 9810's 0x14060000, and the offset is in none of this repository's sources). The loader
+ * leaves the PHY out of isolation, so there is nothing here to read and nothing to program. */
+#define EXY_PMU_PHY_PA          0
+#define EXY_NO_PMU_PHY         1
+#endif
 #define EXY_SYSREG_COH_PA       ((uint64_t)EXYNOS_UFS_SYSREG_COH_PA)   /* ufs-io-coherency: SYSREG_FSYS0, bits 8-9 */
 #define EXY_SYSREG_COH_BITS     EXYNOS_UFS_EXY_SYSREG_COH_BITS
 #define UNIP_COMP_VERSION       0x0000
@@ -639,7 +647,11 @@ exy_peek(uint64_t pa)
 static const char *
 exynos_look(bool link)
 {
+#ifdef EXY_NO_PMU_PHY
+	uint32_t pmu = ~0u, coh = exy_peek(EXY_SYSREG_COH_PA);   /* no PMU PHY to read: see EXY_PMU_PHY_PA above */
+#else
 	uint32_t pmu = exy_peek(EXY_PMU_PHY_PA), coh = exy_peek(EXY_SYSREG_COH_PA);
+#endif
 	uint32_t gpio = vs_read(EXY_GPIO_OUT), stop = vs_read(EXY_CLKSTOP_CTRL), force = vs_read(EXY_FORCE_HCS);
 	uint32_t cnt = vs_read(EXY_1US_TO_CNT_VAL), v2p1 = vs_read(EXY_V2P1_CTRL);
 

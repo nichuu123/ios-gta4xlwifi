@@ -12,13 +12,13 @@ a boot.
 | File | Bytes | SHA-256 | What it is |
 | --- | --- | --- | --- |
 | `uefi/Mu-gta4xlwifi.img` | 3,287,040 | `4c9d8fcc9a674f5c80e9d2e9e027ef0d9e629fb0d1e49264e9edd76305012e0a` | Android boot image v2: BootShim + `SILICIUM_UEFI.fd` (3 MiB FD), this tablet's own Samsung DT table (`d7b7ab1e…`) in the DTB section. `devices/gta4xlwifi/uefi/apply.sh`. |
-| `build/esp.img` | 67,108,864 | `3e60c94d63f7447bc5f8c079da215244d191ec650c84be908d19bd9ece57bc33` | FAT32, label `HAKIOS`, 64 MiB: `\EFI\BOOT\BOOTAA64.EFI` (the loader, 158,720 B) and `\EFI\hakios\payload.bin` (15,525,464 B). `tools/mkesp.py` + `mkfs.vfat`/`mcopy`. |
+| `build/esp.img` | 67,108,864 | `719e2657ced025c24e683c24128b3fe883f1657babcc6637f7a7ddfb21c3339e` | FAT32, label `HAKIOS`, 64 MiB: `\EFI\BOOT\BOOTAA64.EFI` (the loader, 158,720 B) and `\EFI\hakios\payload.bin` (15,382,312 B). `tools/mkesp.py` + `mkfs.vfat`/`mcopy`. |
 | `userland/root.apfs` | 4,194,304 | `51e4b686bf7bf37b524952f4c1a5e5d2578a3695b910e5732733176196aa03f3` | The writable root (1,024 blocks of 4,096; 598 free). |
 | `userland/system.apfs` | 2,638,110,720 | `81bdc6fb346c7906e0267674e84e37ed50363ac5244ff7fda6ba21eb7838bb26` | The Darwin system: 44,402 files (3.1 GB) chosen out of the IPSW's root filesystem, plus the OS cryptex, the App cryptex and the arm64 dyld shared cache (2.6 GB, 43 files). |
 
-The kernel itself is `hakios-kernel` (15,525,248 B, Mach-O 64-bit arm64, SHA-256
-`d020be1c0001d6b6faae2fec7fe96b8e666b76219be9c7f31b15b2eb4198bf64`, `kernel.ver=2.1.13-scion-darwin22.5-exynos9611-gde83888c-dirty`).
-It is inside `payload.bin`, so `build/esp.img` carries it.
+The kernel itself is `hakios-kernel` (15,382,104 B, Mach-O 64-bit arm64, SHA-256
+`8a22aa399abf5194283bfeeebef0363515c11e36bbb73d4e8f5c6e585ad9f5a9`, `kernel.ver=2.1.13-scion-darwin22.5-exynos9611-gc0568f3b-dirty`).
+It is inside `payload.bin` (SHA-256 `c1aa4950e5fc14ad8096828f0917b80ac8b87540508b75982f2ce2bcc4483a6b`), so `build/esp.img` carries it.
 
 ## How the parts are made
 
@@ -90,3 +90,49 @@ them):
 Each of those is a real port against the A51 (same SoC) — `refs/hakios-a51` has the drivers in
 `hakios.a51gpu.c`, `hakios.a51wifi.c`, `hakios.a51audio.c`, `hakios.a51battery.c` and the UEFI-side
 `ExynosUFSHost`/`UfsCal`. Nothing above is claimed to work: the tablet has never run any of it.
+
+## The 9611's numbers, and why the first kernel was wrong
+
+A build with `CONFIG_SOC=exynos9611` and no `socs/exynos9611/include/hakios.<soc>_soc.h` does not fail: `sys/hakios.exynos_soc.h`
+falls back to the **9810's** header ("those kernels take the 9810's numbers to compile"). The first kernel this port built
+therefore had the Galaxy S9's blocks baked in — DECON `0x16030000`, UFS `0x11120000`, PMU `0x14060000`, and the keys on
+GPA0/GPA2 rather than this board's GPA1. Nothing would have caught that but a boot log.
+
+`socs/exynos9611/include/hakios.exynos9611_soc.h` now gives the 9611's own numbers, each with where it came from (the
+firmware package `S5E9611Pkg`, this tablet's map in `docs/hardware.md`, or the A51's 9611 drivers):
+
+| Block | 9611 | Source |
+| --- | --- | --- |
+| UFS 2.1 HCI / vendor / UniPro / M-PHY PMA | `0x13520000` / `0x13521100` / `0x13510000` / `0x13524000` | `S5E9611Pkg` |
+| USB DWC3 / controller | `0x13200000` / `0x131D0000` | `S5E9611Pkg` |
+| PMU | `0x11860000` | `S5E9611Pkg` |
+| CMU TOP / FSYS / USB | `0x12100000` / `0x13400000` / `0x13030000` | `S5E9611Pkg` |
+| SYSREG FSYS (+ UFS coherency at `+0x700`) | `0x13410000` | `S5E9611Pkg` (coherency offset derived from the 9810's pair) |
+| DECON-F / DSIM0 | `0x148B0000` / `0x148E0000` | tablet DT, A51 |
+| Mali-G72 MP3 | `0x11500000` | tablet DT |
+| keys' bank | GPA1 (`0x040`) | tablet DT: keys on `gpa1-5/6/7` |
+
+Two things the header deliberately does **not** answer, and the code respects:
+
+- **DECON-F's register map is not the 9810's.** The driver in the tree writes `GLOBAL_CONTROL`/`IDMA`/`DPP`; the 9611 is
+  programmed through `VIDCON`/`WINCON`/`VIDOSD` (A51's `ExynosDECON.h`). The header names the base and sets
+  `HAKIOS_SOC_HAS(DECON_PA) 0`, so the driver keeps its hands off it.
+- **The 9611's PMU has no verified offset for the UFS PHY.** `hakios.ufshc.c` used to read `EXYNOS_UFS_PMU_PHY_PA`
+  unconditionally; it now compiles that step out when the SoC does not define the address (`EXY_NO_PMU_PHY`), because the
+  loader has already brought the PHY out of isolation.
+
+What this build has in it, then: **UFS, SOCINFO, EXYNOS_POWEROFF, BUTTONS, EXYNOS_KEYS**. Everything else that is the 9810's alone (DECON,
+Mali/ACPM, PMIC/fuel gauge, TMU/thermal/DVFS, HSI2C/SPI, keys, touch, audio, modem, Wi-Fi) is off in
+`devices/gta4xlwifi/configs/gta4xlwifi.config`, each with the reason, so that a first boot reads a 9611 register map rather
+than another SoC's.
+
+### The keys, ported
+
+`hakios.exynos_keys.c` knew two banks — GPA0 for volume and Bixby, GPA2 for power — which is the Galaxy S9's arrangement.
+This tablet puts all three keys on **GPA1** (pins 5, 6, 7). The driver now takes the banks and the pin table from the SoC
+header (`EXYNOS_KEYS_BANK_A/B`, `EXYNOS_KEYS_ALL_ON_BANK_A`), with the 9810's arrangement as the default so every other
+board builds unchanged, and the per-minute summary walks this board's table instead of indexing four fixed keys. Pins and
+active-low level are the tablet's own DT (`gpa1-5` volume up, `gpa1-6` volume down, `gpa1-7` power).
+
+Next, in this order: DECON-F as an A51-derived driver (its `VIDCON`/`WINCON` map, not the 9810's), the Himax HX83102E
+touch driver on SPI `0x13900000`, the A51's `UfsCal` for this board's PHY, then Mali/ACPM and the SLSI Wi-Fi.
