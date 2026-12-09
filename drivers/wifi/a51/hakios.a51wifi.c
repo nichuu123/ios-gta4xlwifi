@@ -149,6 +149,7 @@ static LCK_MTX_DECLARE(svc_lock, &a51wifi_lck_grp);     /* the pools and the fro
 static bool wifi_recovering, wifi_transport_fault, svc_attached;
 /* Both a STARTUP hook and the input layer call the init; the radio is started once, and en0 is made once. */
 static bool wifi_begun;
+static uint32_t svc_trace;                      /* a51wifi_trace=1: a line for each signal the service sends */
 static unsigned wifi_restarts;
 static uint32_t wifi_steps;
 static char wifi_state[256] = "";
@@ -1444,6 +1445,17 @@ svc_send(bool data, const uint8_t *sig, uint32_t length, const uint8_t *payload,
 		svc.dat_busy_most = svc.dat_busy;
 	}
 	lck_mtx_unlock(&svc_lock);
+	/*
+	 * a51wifi_trace=1: every signal the service sends, so the firmware's last request before a panic is known. The
+	 * service run (a51wifi=8) panics the S620 firmware about 30 s in with nothing transmitted; the driver's own scan
+	 * (a51wifi=6) does not, so the request that kills it comes from here.
+	 */
+	if (put && svc_trace && svc_trace < 400) {
+		svc_trace++;
+		wifi_report("a51wifi: sent signal %04x (%u bytes, %u payload, %s)%s\n",
+		    length >= 2 ? (uint32_t)(sig[0] | sig[1] << 8) : 0, length, payload_length, data ? "data" : "control",
+		    put ? "" : " NOT SENT");
+	}
 	return put;
 }
 
@@ -2128,6 +2140,10 @@ svc_run(vm_offset_t mbox)
 	uint8_t pmk[32];
 	bool have_pmk, open;
 	uint64_t said = now_ms();
+	uint32_t trace = 0;
+
+	PE_parse_boot_argn("a51wifi_trace", &trace, sizeof(trace));
+	svc_trace = trace ? 1 : 0;                      /* (1..400: the lines sent so far + 1) */
 
 	svc_mbox = mbox;
 	ctl_next = dat_next = 0;

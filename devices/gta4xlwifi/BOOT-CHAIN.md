@@ -734,3 +734,33 @@ traffic the loop answers. The next boot isolates it: `a51wifi=6` sends the drive
 service loop's own traffic is.
 
 Prepared: `build/esp-a51wifi6.img`, `9c61ed13…`, kernel `g2b44e4d9` — not written to the tablet.
+
+## Wi-Fi scans on the tablet: twelve networks (9 December 2026)
+
+The `a51wifi=6` image (`9c61ed13…`, kernel `g2b44e4d9`) was booted twice. The second boot is `/tmp/log27.txt`
+(65,082 bytes, still growing: the kernel was alive and the loader answered `oem log` 3 minutes in):
+
+    a51wifi: step 6: MLME-ADD-SCAN.req, passive, 37 channels (headroom 248, tailroom 26)
+    a51wifi: network  1: 36:ab:95:b0:2f:11 2412 MHz  -80 dBm secured "????????????????????"
+    a51wifi: network  2: 84:c6:65:5b:56:6d 2417 MHz  -41 dBm secured "B5 503"
+    a51wifi: network  3: 14:33:75:00:39:6b 5745 MHz  -63 dBm secured "Airtel_B5 504"
+    a51wifi: network  5: 22:0c:86:9c:ca:01 2437 MHz  -78 dBm secured "Airtel_mayu_7335_2.4G"
+    a51wifi: network  6: 14:33:75:00:39:6a 2442 MHz  -49 dBm secured "Airtel_B5 504"
+    a51wifi: network  7: 44:63:c2:5b:05:9e 2437 MHz  -77 dBm secured "Airtel_bhav_7337"
+    a51wifi: network  8: cc:ba:bd:59:3b:d9 2462 MHz  -81 dBm secured "Home"
+    a51wifi: network 11: 9a:c6:65:5b:56:6e 5260 MHz  -45 dBm secured "(hidden)"
+    a51wifi: network 12: 84:c6:65:5b:56:6e 5260 MHz  -47 dBm secured "B5 503 5G"
+    a51wifi: step 6: scan done (MLME-SCAN-DONE.ind): MLME-ADD-SCAN.cfm result 0, 14 scan reports, 12 networks
+
+Twelve networks, 2.4 GHz and 5 GHz, with real signal levels, a scan confirmation and a scan-done indication — the S620
+radio receives, and the driver parses what it receives. `=== 38 checks, 0 failed ===` and `Darwin 22.5.0 iPad7,5` are
+in the same log, and no `radio recovery` line is: the firmware did not panic in this run. So the scan request is not
+what killed it in `a51wifi=8`.
+
+What is left for Wi-Fi is the service run: an association and the frames. The `=8` run panics the firmware ~30 s after
+the service starts with `tx 0 rx 0`, so the request that does it comes from Darwin's side (Apple80211 through the
+service). `a51wifi_trace=1` now writes every signal the service sends (`sent signal %04x, %u bytes, %u payload`) to the
+log; the last one before a panic names the culprit. Up to 400 lines.
+
+Caveat: the first boot of `9c61ed13` fell back to Lineage recovery and the second boot of the same image ran. Why is
+`unknown`; the image was written once and read back, and its SHA-256 matched.
