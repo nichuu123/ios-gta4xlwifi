@@ -2004,24 +2004,6 @@ hakios_init(void)
 		opengl_es();
 		window_server_fixes();
 		/*
-		 * -[CAWindowServer _detectDisplays] is never called on this system (no line of it in any
-		 * boot log), so the Metal device is taken out from here instead: two seconds in, after the
-		 * HID system is up and before the window server asks for a renderer. An empty device list
-		 * makes MTLCreateSystemDefaultDevice() answer nil, and CoreAnimation then takes its OpenGL
-		 * ES renderer, which is ours. Metal is loaded first for the symbol, because backboardd has
-		 * not necessarily loaded it at this point.
-		 */
-		/* the deferred block never ran (the 23:05 boot has no line from it at all), so this is
-		   done inline and said before and after: a Metal that blocks on load shows at once. */
-		say("hakios: metal: taking the device out at load (no _detectDisplays here)\n");
-		dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_NOW);
-		if (dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice") == NULL) {
-			say("hakios: metal: Metal will not load here; nothing to take out\n");
-		} else {
-			keep_metal_from_core_animation();
-		}
-		say("hakios: metal: the load-time pass is done\n");
-		/*
 		 * brightness_fixes() is not used for now: with it backboardd no longer took our touch
 		 * screen service for its own ("still waiting for a main screen digitizer"), whether the
 		 * service was made before or after the touch processing starts. (Most likely it only
@@ -2030,7 +2012,6 @@ hakios_init(void)
 		 */
 		input_start();
 		sensors_start();
-
 	} else if (strncmp(name, "containermanagerd", 17) == 0) {
 		container_manager_fixes();
 	}
