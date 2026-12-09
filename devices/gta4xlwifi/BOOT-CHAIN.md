@@ -502,3 +502,39 @@ writes the loader log, so the next run says what step 1 read.
 `a51gpu=8` is the run that powers the G3D domain on, asks the secure monitor to restore its protection settings, resets
 the GPU, starts its cores and runs a job. It did not come back to iOS, so the first step that must be isolated is step
 2 (the power domain), then 3 (the secure monitor), then 4 (the GPU's registers).
+
+## The GPU's domain, clock and secure monitor answer; its registers do not (9 December 2026)
+
+Bisected on the tablet with `a51gpu=N`, each run a flash of `build/esp.img` from Lineage recovery and a read of
+`fastboot oem log`:
+
+| N | What it adds | The tablet |
+| --- | --- | --- |
+| 1 | reads the PMU's G3D domain and CMU_G3D | iOS boots |
+| 3 | adds step 2 (domain on) and step 3 (SMC restore) | iOS boots |
+| 4 | adds the GPU's own registers | **does not boot**; falls to Lineage recovery |
+| 8 | the reset, the cores and a job | does not boot |
+
+The lines from the `a51gpu=3` run:
+
+    a51gpu: G3D_CONFIGURATION f, G3D_STATUS 3000f (on: low 4 bits all set)
+    a51gpu: CMU_G3D: SWITCH_USER mux 0, PLL_G3D con0 a0a00412, BUSD mux 0, BUSP div 3
+    a51gpu: step 2: the power domain is on already
+    a51gpu: step 3: SMC 0x82000410 (wake, 0x11410204, runtime pm): the domain's protection settings restored
+    a51gpu: the secure monitor answers 0
+
+So the G3D domain is on and clocked at boot, and the secure monitor accepts the restore request the tablet's own device
+tree names (`pd-g3d@11864060`, `need_smc = <0x11410204>`, from `exynos9610-pm-domains.dtsi`). The GPU itself is at
+`0x11500000` on this SoC too (`mali@11500000`), so the address is not the difference. What stops the boot is the first
+read of a GPU register. Next: ask ACPM for the G3D clock before that read (`a51gpu_clock=1`), because a block whose
+gates are shut is the first thing to suspect.
+
+Wi-Fi's step 1 also ran (`a51wifi=1`):
+
+    a51wifi: PMU: WLBT_CTRL_NS 2804a0, WLBT_CTRL_S 0, WLBT_STAT 0, WLBT_DEBUG 0,
+             CENTRAL_SEQ_WLBT_CONFIGURATION 10000, STATUS 0 (sequencer state 0)
+    a51wifi: mailbox: INTMR0 0, INTSR0 0, ISSR0..7 0 0 0 0 0 0 0 0
+    a51wifi: step 1: PMU WLBT_CTRL_NS 2804a0 CTRL_S 0 STATUS 0; waiting for the small image for the firmware
+
+The radio's block is powered (its PMU control word is set) but its sequencer is idle at state 0: it is waiting for the
+firmware image, which this port does not have yet (the phone's own files, which are not in this repository).

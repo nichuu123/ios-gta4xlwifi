@@ -2012,6 +2012,19 @@ a51gpu_init(void)
 		return;
 	}
 
+	/*
+	 * The GPU's registers did not answer on the Tab S6 Lite with steps 1..3 done and the domain reported on: reading
+	 * them stopped the boot. The A51 asks ACPM for the G3D clock after its reads; here that can be asked for first,
+	 * because a gated block is the first thing to suspect. Boot-arg a51gpu_clock=1 for that order.
+	 */
+	{
+		uint32_t clock_first = 0;
+
+		if (PE_parse_boot_argn("a51gpu_clock", &clock_first, sizeof(clock_first)) && clock_first) {
+			a51_report("a51gpu: the G3D clock through ACPM first\n");
+			a51gpu_clock(cmu);
+		}
+	}
 	a51_report("a51gpu: step 4: the GPU's registers (0x%lx)\n", MALI_PHYS);
 	mali = ml_io_map(MALI_PHYS, MALI_SIZE);
 	if (!mali) {
