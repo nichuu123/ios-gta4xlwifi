@@ -40,10 +40,13 @@ if [ "$size" != 6165698198 ] && [ -z "${ANY_IPSW:-}" ]; then
 	exit 1
 fi
 cd "$(dirname "$0")"
-ROOTFS_DMG=096-04088-077.dmg                    # the root filesystem, APFS
-CRYPTEX_DMG=096-04666-078.dmg                   # the OS cryptex: dyld shared cache and a few libraries
-APP_CRYPTEX_DMG=096-03536-083.dmg               # the App cryptex (BuildManifest: Cryptex1,AppOS)
-CACHE=20F66__iPhone10,3_6
+# Another build names its own files (an iPadOS one, for example): every one of these can be given in the environment,
+# and DEVICE_TREE is the name of the device tree the IPSW carries (d22ap is the iPhone X's)
+DEVICE_TREE=${DEVICE_TREE:-d22ap}
+ROOTFS_DMG=${ROOTFS_DMG:-096-04088-077.dmg}        # the root filesystem, APFS
+CRYPTEX_DMG=${CRYPTEX_DMG:-096-04666-078.dmg}      # the OS cryptex: dyld shared cache and a few libraries
+APP_CRYPTEX_DMG=${APP_CRYPTEX_DMG:-096-03536-083.dmg}  # the App cryptex (BuildManifest: Cryptex1,AppOS)
+CACHE=${CACHE:-20F66__iPhone10,3_6}
 UNZBM=../xnu-deps/host/bin/unzbm
 
 for tool in python3 7z cc; do
@@ -146,5 +149,5 @@ if [ ! -f .done-cryptex-app ]; then
 	touch .done-cryptex-app
 fi
 # --- the device tree, for xnuloader/mkidentity.sh -----------------------------------------------
-[ -f DeviceTree.d22ap.im4p ] || python3 ipsw-member.py "$IPSW" Firmware/all_flash/DeviceTree.d22ap.im4p DeviceTree.d22ap.im4p
+[ -f DeviceTree.$DEVICE_TREE.im4p ] || python3 ipsw-member.py "$IPSW" Firmware/all_flash/DeviceTree.$DEVICE_TREE.im4p DeviceTree.$DEVICE_TREE.im4p
 echo "unpack.sh: done: $(du -sh rootfs | cut -f1) rootfs, $(du -sh cryptex | cut -f1) cryptex, $(du -sh cryptex-app | cut -f1) App cryptex, $(du -sh $CACHE | cut -f1) dyld shared cache"

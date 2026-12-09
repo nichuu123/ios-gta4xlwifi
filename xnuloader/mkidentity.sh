@@ -26,16 +26,18 @@ if [ "$1" = --placeholder ] || [ "${PLACEHOLDER:-}" = 1 ]; then
 fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mkidentity.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
+# the device tree's name in the IPSW: d22ap is the iPhone X's, and an iPad's is another (DEVICE_TREE=j171ap, for example)
+DT_MEMBER=${DEVICE_TREE:-d22ap}
 # nothing is downloaded: the device tree comes from the IPSW you have
 SRC=${1:-}
-[ -n "$SRC" ] || { [ -f "$TOP/sysimage/DeviceTree.d22ap.im4p" ] && SRC=$TOP/sysimage/DeviceTree.d22ap.im4p; } || SRC=${IPSW:-}
+[ -n "$SRC" ] || { [ -f "$TOP/sysimage/DeviceTree.$DT_MEMBER.im4p" ] && SRC=$TOP/sysimage/DeviceTree.$DT_MEMBER.im4p; } || SRC=${IPSW:-}
 if [ -z "$SRC" ] || [ ! -f "$SRC" ]; then
 	echo "mkidentity.sh: no device tree. Run sysimage/unpack.sh YOUR.ipsw first, or give the IPSW or" >&2
 	echo "  DeviceTree.d22ap.im4p as the argument (or --placeholder for the open kernel without Darwin)" >&2
 	exit 1
 fi
 case $SRC in
-*.ipsw) python3 "$TOP/sysimage/ipsw-member.py" "$SRC" Firmware/all_flash/DeviceTree.d22ap.im4p "$WORK/dt.im4p"; IM4P=$WORK/dt.im4p ;;
+*.ipsw) python3 "$TOP/sysimage/ipsw-member.py" "$SRC" Firmware/all_flash/DeviceTree.$DT_MEMBER.im4p "$WORK/dt.im4p"; IM4P=$WORK/dt.im4p ;;
 *) IM4P=$SRC ;;
 esac
 python3 "$HERE/im4p.py" "$IM4P" "$WORK/dt.lzfse"
