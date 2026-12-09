@@ -218,6 +218,7 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 	uint32_t done = 0;
 
 	bus->transfers++;
+	flush(bus);
 	while (done < len) {
 		uint32_t n = len - done, status = 0, got = 0;
 		uint64_t deadline;
@@ -225,7 +226,6 @@ hakios_exynos_spi_transfer(struct hakios_exynos_spi *bus, const uint8_t *tx, uin
 		if (n > bus->fifo_bytes / 2) {
 			n = bus->fifo_bytes / 2;        /* half the FIFO: the receive side never fills */
 		}
-		flush(bus);
 		for (uint32_t i = 0; i < n; i++) {
 			wr(r, TX_DATA, tx ? tx[done + i] : 0);
 		}

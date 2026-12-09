@@ -949,6 +949,31 @@ psci_call(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
 		status = (int64_t)smc_call(function, a1, a2, NULL, NULL);
 		smc_x3 = 0;
 	}
+	/* PSCI answers are 32-bit even for its 64-bit calls: 0xFFFFFFFF is NOT_SUPPORTED, not a core that is on. */
+	return (int64_t)(int32_t)status;
+}
+
+/*
+ * Cores 2..8: the boot firmware on this board answers the 64-bit AFFINITY_INFO (0xC4000004) with 0xFFFFFFFF
+ * ("not supported") for every core, but knows the 32-bit form (0x84000004). Ask the 32-bit one first, then the
+ * 64-bit one, so a platform that knows only the 64-bit form is answered too.
+ */
+int64_t
+psci_affinity_info(uint64_t mpidr)
+{
+	int64_t status = psci_call(0x84000004u, mpidr, 0, 0);
+
+	if (status < 0 || (uint64_t)status == 0xFFFFFFFFu) {
+		status = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
+	}
+	/*
+	 * The boot firmware answers "not supported" with the 32-bit all-ones value in a 64-bit register, which is
+	 * 4294967295 and so reads as "a core that is on" to the code below. It is -1: say so. The loader then lists
+	 * the core anyway, and the kernel's CPU_ON (which this firmware does implement) is the real test.
+	 */
+	if ((uint64_t)status == 0xFFFFFFFFu) {
+		return PSCI_NOT_SUPPORTED;
+	}
 	return status;
 }
 

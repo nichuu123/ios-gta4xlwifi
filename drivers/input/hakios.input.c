@@ -16,6 +16,7 @@
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <pexpert/pexpert.h>
+#include <sys/hakios.log.h>
 #include "hakios.dev_strict.h"
 
 #define TOUCH_QUEUE     512             /* records; a power of two */
@@ -336,14 +337,14 @@ hakios_input_init(void)
 		 */
 		extern bool hakios_acpm_init(int (*)(const char *, ...));
 		extern int hakios_acpm_pmic_read(uint32_t type, uint32_t reg, uint8_t *value);
-		bool up = hakios_acpm_init(printf);
+		bool up = hakios_acpm_init(say);
 		uint8_t first = 0, second = 0;
 
-		printf("acpm: %s\n", up ? "the firmware answered on the mailbox" : "no answer: not used");
+		say("acpm: %s\n", up ? "the firmware answered on the mailbox" : "no answer: not used");
 		if (up && hakios_acpm_pmic_read(1, 0x00, &first) == 0 && hakios_acpm_pmic_read(1, 0x01, &second) == 0) {
-			printf("acpm: the PMIC's registers 0x00 and 0x01: %02x %02x\n", first, second);
+			say("acpm: the PMIC's registers 0x00 and 0x01: %02x %02x\n", first, second);
 		} else if (up) {
-			printf("acpm: the PMIC did not answer on channel 2 (Speedy)\n");
+			say("acpm: the PMIC did not answer on channel 2 (Speedy)\n");
 		}
 	}
 	hakios_s6sy761_init();

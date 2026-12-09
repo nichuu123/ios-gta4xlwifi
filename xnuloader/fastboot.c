@@ -377,10 +377,11 @@ fb_command(char *cmd)
 			uint64_t total = parse_number(cmd + 9, 16), got = 0;
 			uint64_t limit = PAYLOAD_MAX_SIZE - 0x100000;
 			uint8_t *dest = (uint8_t *)payload_base;
-			int to_ramdisk = download_to_ramdisk, to_loader = download_to_loader;
+			int to_ramdisk = download_to_ramdisk, to_loader = download_to_loader, to_esp = download_to_esp;
 
 			download_to_ramdisk = 0;
 			download_to_loader = 0;
+			download_to_esp = 0;
 			if (to_loader) {
 				limit = LOADER_FILE_MAX;
 				dest = loader_file_buf;
@@ -439,7 +440,12 @@ fb_command(char *cmd)
 					loader_file_len = total;
 					print("loader: received %d bytes (oem loader-write puts it in place)\n", total);
 				}
-				fb_reply("OKAY", "");
+				if (to_esp) {
+					esp_image_len = total;
+					esp_image_write();      /* replies OKAY or FAIL itself */
+				} else {
+					fb_reply("OKAY", "");
+				}
 			} else {
 				fb_reply("FAIL", "short download");
 			}
@@ -546,6 +552,11 @@ fb_command(char *cmd)
 			/* the next download is a loader image; "oem loader-write" puts it in place */
 			download_to_loader = 1;
 			loader_file_len = 0;
+			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem esp")) {
+			/* "oem esp": the next download is an ESP image for userdata; it is written when the transfer is whole */
+			download_to_esp = 1;
+			esp_image_len = 0;
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem log")) {
 			if (busy && running_live != NULL) {

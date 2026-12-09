@@ -53,6 +53,7 @@
 #include <sys/errno.h>
 #include <sys/hakios.exynos_acpm.h>
 #include <sys/hakios.exynos_soc.h>
+#include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
 #include <kern/thread.h>
 #include <stdarg.h>
@@ -679,7 +680,7 @@ bus_mif_pll_mhz(void)
 static void
 bus_report(void)
 {
-	uint32_t map = fvmap_at(printf);
+	uint32_t map = fvmap_at(say);
 
 	if (map == 0) {
 		return;
@@ -775,7 +776,7 @@ bus_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	uint64_t hold, idle, reask, last_ask = 0;
 
-	for (int tries = 0; !hakios_acpm_init(printf); tries++) {
+	for (int tries = 0; !hakios_acpm_init(say); tries++) {
 		if (tries >= 40) {
 			bus_say("bus: no ACPM: the DVFS domains are left as they are\n");
 			return;

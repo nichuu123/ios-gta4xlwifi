@@ -40,7 +40,8 @@
 
 #define TOP_PA                  EXYNOS_PINCTRL_TOP_PA
 #define GPP2_OFF                0x040           /* the bus's four pins, in the TOP pin controller */
-#define GPG1_OFF                0x0E0           /* gpg1: the chip's reset */
+#define GPG1_OFF                0x0E0           /* gpg1: the chip's reset (pin 4), panel buck_en (2), lcd_rst (3) */
+#define GPG2_OFF                0x100           /* gpg2: panel ldo_en (pin 4) */
 #define GPA0_OFF                0x020           /* ALIVE: the chip's IRQ */
 #define RST_PIN                 4
 #define IRQ_PIN                 0
@@ -62,6 +63,10 @@ static struct hakios_exynos_spi bus = {
 	.name = "hx83102-spi",
 	.regs_pa = EXYNOS_SPI6_PA,
 	.usi_mode_pa = EXYNOS_USI_PERI_SPI0_MODE_PA,
+	.cmu_pa = EXYNOS_CMU_PERI_PA, .cmu_size = 0x4000,
+	.gates = { 0x200c, 0x2080, 0x2098, 0x209c }, .ngates = 4,
+	.qch = 0x304c, .div = 0x1804, .mux = 0x0120,
+	.div_ratio = 15, .ipclk_mhz = 400,              /* 400 MHz / 16 = 25 MHz, SCLK 6.25 MHz (panel limit 7 MHz) */
 	.pins_pa = TOP_PA + GPP2_OFF,
 	.pins_mask = 0xffffu, .pins_want = 0x2222u,     /* gpp2-0..3 in function 2 */
 	.pud_mask = 0xffffu, .pud_want = 0,
@@ -73,7 +78,6 @@ static struct hakios_exynos_spi bus = {
 	 */
 	.mode = 3,
 	.fb_delay = 0,
-	.div_ratio = 0xff,                              /* the divider as the firmware left it */
 };
 
 static vm_offset_t top, alive, gpg1, gpa0;
@@ -138,7 +142,7 @@ send(const uint8_t *tx, uint8_t *rx, uint32_t len)
 static uint32_t
 hx_write(uint8_t command, const uint8_t *data, uint32_t len)
 {
-	uint8_t buf[8];
+	uint8_t buf[12];
 	uint32_t i;
 
 	if (len > sizeof(buf) - 2) {
@@ -155,11 +159,19 @@ hx_write(uint8_t command, const uint8_t *data, uint32_t len)
 static uint32_t
 hx_read(uint8_t command, uint8_t *data, uint32_t len)
 {
-	uint8_t request[3] = { 0xF3, command, 0x00 };
+	uint8_t tx[64] = { 0xF3, command, 0x00 };
+	uint8_t rx[64] = { 0 };
 	uint32_t status;
 
+	if (len <= sizeof(tx) - 3) {
+		status = send(tx, rx, len + 3);
+		if (status == 0) {
+			memcpy(data, rx + 3, len);
+		}
+		return status;
+	}
 	hakios_exynos_spi_select(&bus, true);
-	status = hakios_exynos_spi_transfer(&bus, request, NULL, sizeof(request));
+	status = hakios_exynos_spi_transfer(&bus, tx, NULL, 3);
 	if (status == 0) {
 		status = hakios_exynos_spi_transfer(&bus, NULL, data, len);
 	}
@@ -175,6 +187,21 @@ hx_burst(bool on)
 
 	(void)hx_write(0x13, &v, 1);
 	(void)hx_write(0x0D, &b, 1);
+}
+
+static int
+hx_reg_write(uint32_t address, uint32_t val)
+{
+	uint8_t pkt[8] = {
+		(uint8_t)address, (uint8_t)(address >> 8), (uint8_t)(address >> 16), (uint8_t)(address >> 24),
+		(uint8_t)val, (uint8_t)(val >> 8), (uint8_t)(val >> 16), (uint8_t)(val >> 24),
+	};
+
+	if (hx_write(0x00, pkt, sizeof(pkt)) != 0) {
+		errors++;
+		return -1;
+	}
+	return 0;
 }
 
 static int
@@ -213,22 +240,77 @@ chip_reset(void)
 	    (rd(gpg1, BANK_DAT) >> RST_PIN) & 1 ? "high" : "low");
 }
 
+/* Safe mode (hx83102e_sense_off in Samsung's driver): required before reading IC ID / flash. */
+static bool
+hx_sense_off(void)
+{
+	uint8_t tmp[4] = { 0 };
+	uint8_t psw_lb = 0x27, psw_ub = 0x95;
+
+	(void)hx_read(0x13, tmp, 1);
+	(void)hx_reg_write(0x9000005C, 0x000000A5);
+	sleep_ms(20);
+	for (int try = 0; try < 5; try++) {
+		(void)hx_write(0x31, &psw_lb, 1);
+		(void)hx_write(0x32, &psw_ub, 1);
+		if (hx_reg_read(0x900000A8, tmp, 4) == 0) {
+			say("hx83102: safe mode check try %d: 0x900000a8 = %02x %02x %02x %02x\n", try,
+			    tmp[0], tmp[1], tmp[2], tmp[3]);
+			if (tmp[0] == 0x0C) {
+				/*
+				 * Samsung's hx83102_sense_off resets the scan engines here, a pulse of 0 then 1 to each,
+				 * before it returns true. Without the trailing 1 the TCON and ADC stay held in reset and
+				 * the chip never scans again after sense_on: the event stack then reads 0xff.
+				 */
+				(void)hx_reg_write(0x80020020, 0x00000000);     /* TCON reset */
+				sleep_ms(1);
+				(void)hx_reg_write(0x80020020, 0x00000001);
+				(void)hx_reg_write(0x80020094, 0x00000000);     /* ADC reset */
+				sleep_ms(1);
+				(void)hx_reg_write(0x80020094, 0x00000001);
+				return true;
+			}
+		}
+		sleep_ms(5);
+		chip_reset();
+	}
+	return false;
+}
+
+/* Return from safe mode to active touch scanning (hx83102e_sense_on). */
+static void
+hx_sense_on(void)
+{
+	uint8_t dummy[4];
+
+	(void)hx_read(0x08, dummy, sizeof(dummy));
+	hx_burst(false);
+	(void)hx_reg_write(0x9000005C, 0x00000000);
+	sleep_ms(10);
+	chip_reset();
+}
+
 static void
 chip_versions(void)
 {
 	static const struct { const char *name; uint32_t address; } regs[] = {
+		{ "IC ID", 0x900000D0 }, { "FW ver", 0x10007004 }, { "CFG ver", 0x10007084 },
 		{ "CID major", 0x00E802 }, { "CID minor", 0x00E803 }, { "panel", 0x00E804 },
 		{ "firmware major", 0x00E805 }, { "firmware minor", 0x00E806 }, { "config major", 0x00E900 },
 	};
 	uint8_t v[4];
+	bool safe = hx_sense_off();
 
+	say("hx83102: sense_off %s\n", safe ? "ok" : "FAILED");
 	for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
 		if (hx_reg_read(regs[i].address, v, 4) == 0) {
-			say("hx83102: %s at %#x: %02x\n", regs[i].name, regs[i].address, v[0]);
+			say("hx83102: %s at %#x: %02x %02x %02x %02x\n", regs[i].name, regs[i].address,
+			    v[0], v[1], v[2], v[3]);
 		} else {
 			say("hx83102: %s at %#x: no answer\n", regs[i].name, regs[i].address);
 		}
 	}
+	hx_sense_on();
 }
 
 static void
@@ -243,17 +325,17 @@ dump(const char *what, const uint8_t *b, uint32_t len)
 	say("hx83102: %s (%u bytes): %s\n", what, len, line);
 }
 
-/* One report: is any finger down, and where. */
+/* One report: which fingers are down, and where. The chip packs four bytes a finger and the count in the trailer. */
 static void
 report(void)
 {
 	uint8_t b[REPORT_BYTES];
-	uint32_t x, y, fingers;
-	static uint32_t last_x, last_y;
-	static bool down;
+	uint32_t x, y, fingers, mask = 0;
+	static uint32_t last_x[FINGERS], last_y[FINGERS];
+	static uint32_t down_mask;
 
 	frames++;
-	if (hx_read(0x00, b, sizeof(b)) != 0) {
+	if (hx_read(0x30, b, sizeof(b)) != 0) {
 		if (errors++ < 5) {
 			say("hx83102: the report read failed\n");
 		}
@@ -264,30 +346,36 @@ report(void)
 		dump("report", b, sizeof(b));
 	}
 	fingers = b[FINGER_COUNT_AT] & 0x0f;
-	x = (uint32_t)b[0] << 8 | b[1];
-	y = (uint32_t)b[2] << 8 | b[3];
-	if (fingers == 0 || x > X_MAX || y > Y_MAX) {
-		if (down) {
-			down = false;
-			hakios_touch_post(HAKIOS_TOUCH_UP, 0, last_x, last_y);
-			say("hx83102: finger up at %u,%u\n", x, y);
+	if (fingers > FINGERS || fingers == 0x0f) {
+		fingers = 0;            /* 0xff: a bus with nothing on it, not fifteen fingers */
+	}
+	for (uint32_t i = 0; i < fingers; i++) {
+		x = (uint32_t)b[4 * i] << 8 | b[4 * i + 1];
+		y = (uint32_t)b[4 * i + 2] << 8 | b[4 * i + 3];
+		if (x > X_MAX || y > Y_MAX) {
+			continue;
 		}
-		return;
+		mask |= 1u << i;
+		last_x[i] = x * 65535 / X_MAX;
+		last_y[i] = y * 65535 / Y_MAX;
+		hakios_touch_post((down_mask & (1u << i)) ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, i, last_x[i], last_y[i]);
+		if (!(down_mask & (1u << i))) {
+			say("hx83102: finger %u down at %u,%u (of %u)\n", i, x, y, fingers);
+		}
 	}
-	last_x = x * 65535 / X_MAX;
-	last_y = y * 65535 / Y_MAX;
-	hakios_touch_post(down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, 0, last_x, last_y);
-	if (!down) {
-		down = true;
-		say("hx83102: finger down at %u,%u (of %u)\n", x, y, fingers);
+	for (uint32_t i = 0; i < FINGERS; i++) {
+		if ((down_mask & (1u << i)) && !(mask & (1u << i))) {
+			hakios_touch_post(HAKIOS_TOUCH_UP, i, last_x[i], last_y[i]);
+			say("hx83102: finger %u up at %u,%u\n", i, last_x[i] * X_MAX / 65535, last_y[i] * Y_MAX / 65535);
+		}
 	}
+	down_mask = mask;
 }
 
 static void
 touch_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	uint32_t steps = 4, seen = 0;
-	bool was_low = false;
 
 	if (!PE_parse_boot_argn("hx83102_steps", &steps, sizeof(steps))) {
 		steps = 4;
@@ -306,9 +394,9 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 	gpg1 = top + GPG1_OFF;
 	gpa0 = alive + GPA0_OFF;
-	say("hx83102: gpp2 CON %08x PUD %08x, gpg1 CON %08x (reset is pin %u), gpa0 CON %08x DAT %08x (irq is pin %u)\n",
-	    rd(top, GPP2_OFF + BANK_CON), rd(top, GPP2_OFF + BANK_PUD), rd(gpg1, BANK_CON), RST_PIN, rd(gpa0, BANK_CON),
-	    rd(gpa0, BANK_DAT), IRQ_PIN);
+	say("hx83102: gpp2 CON %08x PUD %08x, gpg1 CON %08x DAT %08x (reset pin %u), gpg2 CON %08x DAT %08x, gpa0 CON %08x DAT %08x (irq pin %u)\n",
+	    rd(top, GPP2_OFF + BANK_CON), rd(top, GPP2_OFF + BANK_PUD), rd(gpg1, BANK_CON), rd(gpg1, BANK_DAT), RST_PIN,
+	    rd(top, GPG2_OFF + BANK_CON), rd(top, GPG2_OFF + BANK_DAT), rd(gpa0, BANK_CON), rd(gpa0, BANK_DAT), IRQ_PIN);
 	if (steps < 2) {
 		goto out;
 	}
@@ -328,24 +416,28 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
 
 	say("hx83102: step 3: one report, as it comes\n");
 	hakios_exynos_spi_report(&bus, say);
-	report();
+	/* The firmware boots from the chip's flash after reset; give it time, then look a few times. */
+	sleep_ms(150);
+	for (int i = 0; i < 5; i++) {
+		report();
+		sleep_ms(20);
+	}
 	if (steps < 4) {
 		goto out;
 	}
 
-	say("hx83102: step 4: watching the IRQ pin every %u ms; a tap should say finger down\n", POLL_MS);
+	say("hx83102: step 4: reading the report every %u ms; a tap should say finger down\n", POLL_MS);
 	for (;;) {
 		bool low = (rd(gpa0, BANK_DAT) & (1u << IRQ_PIN)) == 0;
 
-		if (low && !was_low) {
-			report();
-		} else if (low) {
-			report();               /* the chip keeps it low while a finger moves */
-		}
-		was_low = low;
+		/*
+		 * Read the event stack on the poll, not only when the IRQ line is low: the line is a level that this board's
+		 * pin controller has shown stuck high, and a report read is cheap. On the tablet a tap was still reported.
+		 */
+		report();
 		if (++seen % (60 * 1000 / POLL_MS) == 0) {
 			say("hx83102: a minute: %llu looks, %llu reports, %llu errors, IRQ %s\n", frames, reports, errors,
-			    				    low ? "low" : "high");
+			    low ? "low" : "high");
 		}
 		sleep_ms(POLL_MS);
 	}

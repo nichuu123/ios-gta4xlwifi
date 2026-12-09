@@ -34,6 +34,7 @@
  * rather than listed with an address nothing verified.
  */
 #define EXYNOS_CMU_TOP_PA                       0x12100000UL    /* UEFI: CMU_TOP_BASE */
+#define EXYNOS_CMU_PERI_PA                      0x10030000UL    /* CAL-IF cmucal-sfr.c: SFR_BLOCK(PERI, 0x10030000, 0x8000) */
 #define EXYNOS_CMU_FSYS0_PA                     0x13400000UL    /* UEFI: CMU_FSYS_BASE */
 #define EXYNOS_CMU_USB_PA                       0x13030000UL    /* UEFI: CMU_USB_BASE */
 

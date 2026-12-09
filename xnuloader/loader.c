@@ -1725,6 +1725,33 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u32(&w, "#size-cells", 2);
 
 	dt_begin(&w, "chosen");
+	/*
+	 * A PSCI entry point below 4 GB, for a kernel whose own entry is above it: this firmware is PSCI 0.2 and takes
+	 * the entry in a 32-bit register. The page is two instructions ("ldr x9, slot; br x9") and the slot at +8; the
+	 * kernel (osfmk/arm64/psci_smp.c) finds it as /chosen/psci-entry-trampoline, writes its entry into the slot and
+	 * gives the firmware the page instead.
+	 */
+	static uint64_t psci_trampoline_pa;
+	if (psci_trampoline_pa == 0) {
+		uint64_t page = 0xFFFFF000ULL;
+
+		if (!EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData, 1, &page))) {
+			volatile uint32_t *code = (volatile uint32_t *)(uintptr_t)page;
+
+			code[0] = 0x58000049;           /* ldr x9, #8 */
+			code[1] = 0xd61f0120;           /* br x9 */
+			*(volatile uint64_t *)(uintptr_t)(page + 8) = 0;
+			flush_dcache(page, page + 16);
+			__asm__ volatile ("ic iallu\n dsb sy\n isb");
+			psci_trampoline_pa = page;
+			print("psci: CPU_ON trampoline at %x\n", page);
+		} else {
+			print("psci: no page below 4 GB for the CPU_ON trampoline\n");
+		}
+	}
+	if (psci_trampoline_pa != 0) {
+		dt_prop_u64(&w, "psci-entry-trampoline", psci_trampoline_pa);
+	}
 	dt_prop(&w, "random-seed", seed, seed_len);
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
@@ -1905,7 +1932,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 					cpu_mpidr[cpu_count++] = mpidr;
 					continue;
 				}
-				state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
+				state = psci_affinity_info(mpidr);
 				if (state == 1 || state == PSCI_NOT_SUPPORTED || (state == 0 && plat->affinity_unreliable)) {
 					cpu_mpidr[cpu_count++] = mpidr;
 				} else if (state >= 0) {
@@ -2145,7 +2172,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		if (core_box != NULL && cpu_mpidr[i] == core_box->mpidr) {
 			continue;       /* core0=1: this core, given to the kernel and back (or never taken): the loader's own */
 		}
-		int64_t state = psci_call(PSCI_AFFINITY_INFO, cpu_mpidr[i], 0, 0);
+		int64_t state = psci_affinity_info(cpu_mpidr[i]);
 
 		if (state != 1 && state != PSCI_NOT_SUPPORTED) {
 			print("THE KERNEL LEFT CORE %x RUNNING (the firmware says %d): restart before running another\n", cpu_mpidr[i],
