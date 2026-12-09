@@ -240,6 +240,8 @@ cs_relax_platform_task_ports	k
 ddr	k
 ddr_rest	k
 ddr_vote	k
+decon	k
+decon_fb	k
 devsh	k
 display_probe	k
 dl_max	u
@@ -248,7 +250,6 @@ epoch	k
 esslog	k
 extra_ram	kl
 exynos_keys	k
-hx83102	k
 fb_beam	k
 fb_beat	k
 fb_ca_hz	k
@@ -344,6 +345,7 @@ halt_off	k
 haptic	k
 haptic_effect	k
 hv_wdt_pet	k
+hx83102	k
 ioaes	k
 iris_s9	k
 iris_s9_exp	k
@@ -477,6 +479,7 @@ ocp_guard	k
 ocp_guard_flags	k
 pan	k
 panel	k
+panel_br	k
 panel_brightness	k
 panel_gamma	k
 panel_gamma_log	k

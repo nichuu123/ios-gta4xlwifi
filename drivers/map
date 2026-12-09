@@ -35,6 +35,7 @@ virtio   bsd/dev/hakios.virtio_blk.c
 gpu/adreno bsd/dev/hakios.adreno.c
 display/dpu bsd/dev/hakios.exynos_dpu.c
 display/dpu bsd/dev/hakios.lga_dpu.c
+display/dpu bsd/dev/hakios.exynos9611_decon.c
 media/mfc bsd/dev/hakios.exynos_mfc.c
 media/mfc bsd/dev/hakios.exynos_mfc_test.h
 media/mfc bsd/dev/hakios.mfc_check.h

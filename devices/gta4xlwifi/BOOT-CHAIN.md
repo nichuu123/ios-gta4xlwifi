@@ -858,3 +858,45 @@ in `xnuloader/efi.h` now (`EFI_FILE_MODE_WRITE`, `EFI_FILE_MODE_CREATE`, `EFI_FI
 
 Built: `xnuloader/build.sh` → `loader.efi`, sha256 `b7ea958d…`, no error. **Not booted yet**: the next image carries it,
 and the check is that `\EFI\hakios\boot.log` exists on the ESP after a run and the three lines are gone.
+
+## A display driver for this tablet: what DECON-F and DSIM0 say (9 December 2026)
+
+`hakios.exynos9611_decon.c` (new, `driver EXYNOS9611_DECON`, built into this tablet's kernel) maps DECON-F
+(`0x148B0000`) and DSIM0 (`0x148E0000`) and reads them; it also registers a brightness setter (DCS `0x51`, the packet
+Samsung's own panel driver for this board sends) with `hakios.backlight.cpp`. Booted as ESP `0aa9aca4…`
+(`decon=1`, kernel `gd56b1912-dirty`): iPadOS came up (`Darwin 22.5.0 iPad7,5`, `=== 38 checks, 0 failed ===`) and the
+driver said (`/tmp/log31.txt`):
+
+    decon: DECON-F 148b0000 DSIM0 148e0000
+    decon: VIDCON0 13 (video output on), WINCON0 0 (window 0 off)
+    decon: window 0 scans 0 bytes from 7d004b0 ...
+    decon: frame count 2042; VIDTCON0-2 33000 30330 33300; SHADOWCON 0
+    decon: DSIM LINK0 10007ad (video mode running), LINK1 2000000, LINK3 1 (PLL stable), DPHY 7fc00, RESOL 7d004b0 (1200 x 2000)
+    decon: the DSIM sends 1200 x 2000, the panel's size
+    decon: the panel's brightness is this driver's (DCS 0x51 over DSIM0)
+
+Then the same registers were read from the standing loader, without a new boot (`fastboot oem peek`, physical, read-only):
+
+| offset | value | note |
+| --- | --- | --- |
+| `0x000` | `0x13` | VIDCON0: video output and direct output on |
+| `0x010-0x018` | `33000 30330 33300` | the three timing registers |
+| `0x020` | `0` | window 0's control, read as off |
+| `0x040-0x04c` | `3011 110 ffffffff 3000` | window 0's position and size words |
+| `0x0a0`, `0x120`, `0x200` | `0x07d004b0` | the same 1200 x 2000 value in three places |
+| `0x2a0` | `0x3b0e` then `0x3ccf` | the frame counter: **it moves**, so frames are being made |
+| whole 4 KB | no `0xca000000` | the boot loader's framebuffer address is **not** in this block |
+
+**What that proves, and what it does not.** The DSIM is running in video mode, its PLL is stable, and its resolution
+register is exactly the panel's 1200 x 2000; DECON-F's frame counter moves. What it does not prove is that window 0 is
+what fills the panel: every window control register reads zero and the framebuffer the loader named is nowhere in the
+block. Either those registers are shadowed and read back as zero, or this board's picture comes from a path the A51's
+register map does not describe. Which one it is, is `unknown`; the way to tell is to program window 0 from this driver
+and see whether the glass changes.
+
+### The boot.log file: the volume refuses a create, whatever the attributes
+
+With the attributes fix in (ESP `0aa9aca4…`, loader `b7ea958d…`) the same three lines are still in the log:
+`boot.log: cannot be opened (8000000000000002)`. So `EFI_FILE_ARCHIVE` on the create is not the whole story: this
+firmware refuses the create itself. The loader now asks once more in the root (`\boot.log`), and says the two statuses
+**once per boot** instead of three times, and the raw log at 63 MiB keeps being written (`raw log: wrote … (0, flush 0)`).

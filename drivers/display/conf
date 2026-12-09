@@ -25,3 +25,10 @@ driver LGA_DPU
 	help    the Pixel 10's frame kicker: a frame of the command-mode panel started every 1/lga_kick seconds (the display controller's
 	help    OUTPUT0_START and OUTPUT0_SW_CONFIG, each write logged, the frame counter read back), so that the buffer the boot loader
 	help    left reaches the glass. Only with lga_kick=HZ, and only on a controller that says it is a DC9x00. The Pixel 10's alone
+
+driver EXYNOS9611_DECON
+	file    bsd/dev/hakios.exynos9611_decon.c
+	help    this tablet's display, read and kept: DECON-F (0x148B0000) and DSIM0 (0x148E0000) as the boot loader left them\n
+	help    -- which window is on, which bytes it scans, the DSIM's link state and resolution -- and the Himax HX83102E\n
+	help    panel's brightness (DCS 0x51 in nits, registered with hakios.backlight.cpp). No panel init and no sleep: the\n
+	help    loader's picture is what the glass shows. decon=1 reads it, decon_fb=ADDR scans another buffer, panel_br=N sets it
