@@ -325,7 +325,14 @@ dump(const char *what, const uint8_t *b, uint32_t len)
 	say("hx83102: %s (%u bytes): %s\n", what, len, line);
 }
 
-/* One report: which fingers are down, and where. The chip packs four bytes a finger and the count in the trailer. */
+/*
+ * One report: which fingers are down, and where. The chip packs four bytes a finger and the count in the trailer.
+ *
+ * A finger that is down and has not moved is not posted again: the chip answers the same 56 bytes at every poll (8 ms),
+ * and a MOVE for every one of them gave UIKit 125 points a second per finger that were the same point -- which is not
+ * what a digitizer sends, and which its gesture recognizers weigh as if the finger were travelling. Reported: swipes
+ * jumped. Only a finger whose position changed (or whose state changed) becomes a sample now.
+ */
 static void
 report(void)
 {
@@ -356,11 +363,16 @@ report(void)
 			continue;
 		}
 		mask |= 1u << i;
-		last_x[i] = x * 65535 / X_MAX;
-		last_y[i] = y * 65535 / Y_MAX;
+		x = x * 65535 / X_MAX;
+		y = y * 65535 / Y_MAX;
+		if ((down_mask & (1u << i)) && x == last_x[i] && y == last_y[i]) {
+			continue;
+		}
+		last_x[i] = x;
+		last_y[i] = y;
 		hakios_touch_post((down_mask & (1u << i)) ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, i, last_x[i], last_y[i]);
 		if (!(down_mask & (1u << i))) {
-			say("hx83102: finger %u down at %u,%u (of %u)\n", i, x, y, fingers);
+			say("hx83102: finger %u down at %u,%u (of %u)\n", i, x * X_MAX / 65535, y * Y_MAX / 65535, fingers);
 		}
 	}
 	for (uint32_t i = 0; i < FINGERS; i++) {

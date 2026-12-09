@@ -432,3 +432,31 @@ Still not working: **touch** (the chip answers `0xff` to every read though the b
 right) and **audio** (nothing plays; the codec and the ABox are not driven). ACPM is the door both need.
 
 The order for the next runs: the PMIC's answer, then the touch chip's supply, then the codec and the ABox.
+
+## Touch reports, and six more cores (9 December 2026)
+
+The chip was not unpowered: it answered `a5 5a 0a 17` (CID major `0xe802`) as soon as safe mode was left properly.
+Samsung's `hx83102_sense_off` also resets the scan engines, which this port skipped: a pulse of 0 and then 1 to
+`0x80020020` (TCON) and `0x80020094` (ADC), then 150 ms before the first report. Without the trailing 1 the chip scans
+nothing and every report reads `0xff`. The log of that run shows fingers:
+
+    hx83102: finger 0 down at 754,1506 (of 1)
+    hakios: input: sample type 1 finger 0 at 41212 49372
+
+So the panel's coordinates (1200 x 2000, `X_MAX`/`Y_MAX`) are scaled to 0..65535, the samples reach
+`/dev/hakios-touch`, and the owner saw the home screen respond and multi-finger work. Gestures are not smooth yet.
+
+Two changes since, neither seen on the tablet yet:
+
+- the driver no longer posts a MOVE for a finger whose position did not change. The chip answers the same 56 bytes at
+  every 8 ms poll, and a MOVE for each of them gave UIKit 125 identical points a second per finger, which its gesture
+  recognizers weigh as travel. Only a changed position or a changed state becomes a sample now.
+- the loader asks PSCI `AFFINITY_INFO` in 32 bits first, then 64, and treats `0xFFFFFFFF` as "not supported". Secondary
+  cores start through a trampoline in the loader, because the kernel runs at `0x883450000` and a PSCI 0.2 entry register
+  holds 32 bits. The log showed `hw.ncpu 7, hw.activecpu 5` and a core that fails no longer panics.
+
+`build/esp.img` `c9a0e3a3…` (kernel `1449a720…`, payload `36ab70f8…`) carries both, with the command line of the
+seven-core boot (`bootcpu=1 cpus=8 …`).
+
+Still not working: **audio**, **Wi-Fi/Bluetooth**, **GPU**, **brightness and sleep/wake** (no DEcon, DSIM, panel or
+backlight driver), and the battery gauge. The display is still S-Boot's framebuffer at `0xCA000000`.
