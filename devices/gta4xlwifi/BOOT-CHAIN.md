@@ -949,3 +949,14 @@ Booted as ESP `4fd56fb4…` (`decon=1 panel_br=255`, kernel `gd22afccf-dirty`): 
 What is proven about the panel from these four runs: the DCS `0x51` long write reaches it and changes the light (dim,
 dimmer, black, all with the number in the packet). What is not proven: that Samsung's own middle values look right,
 since the curve here is a straight line through that table's ends.
+
+### The owner confirmed it
+
+On ESP `4fd56fb4…`, with code `0x0BD6` (level 255 of the panel's table), the owner says: **"Yes, normal and bright."**
+That is the first time the panel's light is set from this kernel and seen right: brightness control works, in both
+directions, and the number in the DCS `0x51` packet is the panel's own brightness code.
+
+Next: let iOS move it — `backlight=2` (`hakios.backlight.cpp`) takes the window server's `brightness` and
+`linear-brightness` keys and passes them to the same setter; the image that adds it is `build/esp-bl.img`,
+`9e7de2b0…` (kernel `g1e463ae8`), not written yet. Then sleep and wake, which need the panel's power and the DSIM's
+suspend, and audio.
