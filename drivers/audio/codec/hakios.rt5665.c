@@ -16,9 +16,12 @@
  * +0x08 (3 is pull-up). A high level is made by letting the pin be an input with its pull-up; only a low level is
  * driven, so two masters can never fight over the line.
  *
- * The codec's registers are 16 bits of address and 8 of data (Realtek's ALSA codec: rt5665_reg_read). Register 0x0000
- * is its device ID and 0x0001 its vendor ID; the numbers are printed as they come, because which revision this tablet
- * has is one of the things to find out.
+ * The codec's registers are 16 bits of address and 16 of data: Samsung's driver has `.reg_bits = 16, .val_bits = 16`
+ * in its regmap (refs/kernel-gta4xl/sound/soc/codecs/rt5665.c), high byte first. A read is therefore two bytes, the
+ * first acknowledged and the second not. (The first version of this read one byte and got 0x10 for 0x00fe; that is
+ * the top half of 0x10ec.)
+ * Identification: 0x00fd (vendor ID), 0x00fe (vendor ID 1, reset 0x10ec), 0x00ff (device ID). This reads all three,
+ * reads one twice to show the answer is stable, and talks to three other addresses to show that only 0x1b answers.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -161,32 +164,47 @@ read_byte(bool ack)
 	return byte;
 }
 
-/* the SMBus way: the register written, a repeated start, the data read */
+/* the SMBus way with 16-bit data: the register written, a repeated start, two bytes read, high byte first */
 static bool
-rt5665_read(uint16_t reg, uint8_t *value)
+i2c_read16(uint8_t addr, uint16_t reg, uint16_t *value)
 {
 	bool ok;
 
 	start();
-	ok = write_byte((uint8_t)(RT5665_ADDR << 1 | 0)) && write_byte((uint8_t)(reg >> 8)) &&
+	ok = write_byte((uint8_t)(addr << 1 | 0)) && write_byte((uint8_t)(reg >> 8)) &&
 	    write_byte((uint8_t)(reg & 0xff));
 	if (ok) {
 		start();
-		ok = write_byte((uint8_t)(RT5665_ADDR << 1 | 1));
+		ok = write_byte((uint8_t)(addr << 1 | 1));
 		if (ok) {
-			*value = read_byte(false);
+			uint8_t high = read_byte(true), low = read_byte(false);
+
+			*value = (uint16_t)(high << 8 | low);
 		}
 	}
 	stop();
 	return ok;
 }
 
+/* does anything acknowledge this address at all? (an address write, and the STOP) */
+static bool
+i2c_present(uint8_t addr)
+{
+	bool ack;
+
+	start();
+	ack = write_byte((uint8_t)(addr << 1 | 0));
+	stop();
+	return ack;
+}
+
 void
 hakios_rt5665_init(void)
 {
 	uint32_t enabled = 0;
-	uint8_t id = 0, vendor = 0, extra = 0;
+	uint16_t vendor = 0, vendor1 = 0, device = 0, again = 0;
 	bool sda, scl;
+	static const uint8_t others[] = { 0x1a, 0x1c, 0x39 };
 
 	if (!PE_parse_boot_argn("rt5665", &enabled, sizeof(enabled)) || enabled == 0) {
 		return;
@@ -207,13 +225,27 @@ hakios_rt5665_init(void)
 		say("rt5665: the bus is held low, so nothing can be read from the codec; nothing was written\n");
 		return;
 	}
-	if (rt5665_read(0x0000, &id) && rt5665_read(0x0001, &vendor)) {
-		say("rt5665: the codec at i2c_6 0x%02x answers: device ID 0x%02x, vendor ID 0x%02x\n", RT5665_ADDR, id, vendor);
-		if (rt5665_read(0x00fd, &extra)) {
-			say("rt5665: its first revision register (0x%02x) reads 0x%02x\n", 0xfd, extra);
+	/* the three identification registers, the vendor one twice: a stable answer is not a bit that fell off a bus */
+	if (i2c_read16(RT5665_ADDR, 0x00fd, &vendor) && i2c_read16(RT5665_ADDR, 0x00fe, &vendor1) &&
+	    i2c_read16(RT5665_ADDR, 0x00ff, &device)) {
+		say("rt5665: 0x%02x answers: vendor ID 0x%04x, vendor ID 1 0x%04x, device ID 0x%04x\n",
+		    RT5665_ADDR, vendor, vendor1, device);
+		if (i2c_read16(RT5665_ADDR, 0x00fe, &again)) {
+			say("rt5665: the vendor ID 1 read again: 0x%04x (%s)\n", again,
+			    again == vendor1 ? "the same" : "NOT the same: the bus or the timing is not right");
+		}
+		if (vendor1 == 0x10ec) {
+			say("rt5665: vendor ID 1 is 0x10ec, which is Realtek's: this is the codec, and the bus works\n");
+		} else {
+			say("rt5665: vendor ID 1 is not Realtek's 0x10ec, so this is not yet a proven codec: its supply (the rails "
+			    "S-Boot left on) or the bus timing is next\n");
 		}
 	} else {
 		say("rt5665: nothing acknowledged at i2c_6 0x%02x; its supply or its reset is the next thing to check\n",
 		    RT5665_ADDR);
+	}
+	for (unsigned i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+		say("rt5665: address 0x%02x on the same bus %s\n", others[i],
+		    i2c_present(others[i]) ? "acknowledges (so an answer at 0x1b means nothing yet)" : "is silent");
 	}
 }

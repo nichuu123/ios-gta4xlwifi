@@ -460,3 +460,25 @@ seven-core boot (`bootcpu=1 cpus=8 …`).
 
 Still not working: **audio**, **Wi-Fi/Bluetooth**, **GPU**, **brightness and sleep/wake** (no DEcon, DSIM, panel or
 backlight driver), and the battery gauge. The display is still S-Boot's framebuffer at `0xCA000000`.
+
+## The codec answers: RT5665 on i2c_6 (9 December 2026)
+
+`build/esp.img` `17442e67…` was written to `userdata` from Lineage recovery, read back with the same SHA-256 and booted.
+Its log (1,326,108 bytes, `/tmp/log12.txt`) has the codec's own numbers:
+
+    rt5665: gpp1 CON 000000 DAT 00003c PUD 111f11: SDA high, SCL high
+    rt5665: 0x1b answers: vendor ID 0x0000, vendor ID 1 0x10ec, device ID 0x6451
+    rt5665: the vendor ID 1 read again: 0x10ec (the same)
+    rt5665: address 0x1a on the same bus is silent / 0x1c is silent / 0x39 is silent
+
+Vendor ID 1 `0x10ec` is Realtek's, and only address `0x1b` answers, so the codec is found and the bus is ours: a
+software I2C master on SDA gpp1-4 and SCL gpp1-5 (bank gpp1 at TOP pin controller +0x020, from Samsung's bank table),
+100 kHz, 16-bit registers with 16-bit values.
+
+The first two tries read one byte of a two-byte value and got `0x00` and `0x10`; the register is 16 bits wide
+(`.val_bits = 16` in Samsung's regmap), which is why the third try reads both bytes.
+
+The same log shows the input path still working while the codec was read: `hx83102: finger 0 down at 831,1141` and
+`backboardd[16] [TouchEvents] contact 1 presence: touching`, then `none`, and `hw.ncpu 7`.
+
+Audio is not playing: nothing yet drives the ABox (0x14A50000) or the codec's clocks and routes.
