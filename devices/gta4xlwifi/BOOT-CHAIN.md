@@ -223,6 +223,44 @@ volume. Payload command line:
     bootcpu=1 cpus=4 ufs=2 wifi=1 early_log=1 usb_log=1 rd=md0 system_apfs=ufs_SYSTEM
     loader_return_after=120 -v
 
+### The wall of text and the freeze (9 December 2026)
+
+The screen filled with
+
+    process lsd[33] denied attempt to escape CPU monitor (missing required entitlement).
+
+once a second, and the run stopped around `[  149.542907]`. Neither was a fault of the kernel:
+
+- **The line is a warning.** `osfmk/kern/task_policy.c` (`proc_set_task_ruse_cpu`) clamps a
+  requested per-thread CPU limit to the global caps and only prints. The caps are
+  `max_cpumon_percentage` (50) and `max_cpumon_interval` (180 s) unless the boot-args or the
+  device tree say otherwise, and lsd asks for more. `max_cpumon_percentage=100
+  max_cpumon_interval=86400` takes the line away (seen: 0 occurrences in the next run).
+- **The stop was the loader's own budget.** `loader_return_after=120` is how long the kernel is
+  given the core: 120 s after the kernel started (about 30 s after power on) the loader takes it
+  back, and nothing runs after that. `149.542907` is that moment. With 420 the same boot was alive
+  at 151 s and still going -- `cputop: 151 s: 67% in all: SpringBoard[7] 30% backboardd[16] 20%
+  chronod[31] 7%` -- with SpringBoard, Spotlight, ContextService and runningboardd in it. The
+  image now says 86400 (a day); the log of a running kernel can be read meanwhile (`oem log` +
+  `get_staged` work while the kernel runs, so the return is not needed to get a log).
+- `-v` is off now, so the panel is not covered in text while it boots.
+
+### One CPU, and the PSCI version
+
+`cpus=4` still gives `hw.ncpu: 1`. The loader lists only cores that PSCI says are off, and on
+this tablet every call answered `0xFFFFFFFF`:
+
+    core 2 is not off (the firmware says 4294967295): not the kernel's to take
+    cores for the kernel, in the order it takes them: 1
+
+The function asked for was `PSCI_AFFINITY_INFO` in its 64-bit form, `0xC4000004`, which is
+PSCI 1.0. The Exynos 9611's own tree (`refs/unixnu-exynos9611/dts/exynos9611.dtsi`) says
+`compatible = "arm,psci-0.2"`: in 0.2 the same functions are the 32-bit
+`0x84000004`/`0x84000003`, and the 64-bit form answers `NOT_SUPPORTED`. So the next try is the
+32-bit IDs (both in `xnuloader/ufs_service.c`'s `psci_call` users and in the kernel's
+`psci_smp.c`), with the entry point below 4 GB -- which the kernel already arranges with a
+trampoline for the Galaxy A51.
+
 ### What is still open
 
 - **Only one CPU.** `hw.ncpu: 1` with `cpus=4`: the other three cores do not come up yet.
