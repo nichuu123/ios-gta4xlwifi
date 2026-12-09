@@ -713,3 +713,24 @@ clock cannot be raised without two files this image does not have: `fw/exynos961
 `fw/exynos9610_acpm_tmu.fw` (the thermal plugin), 0x1400 bytes each, from an Exynos 9610 Android `/vendor/firmware`.
 `plugin_DVFS_0_0_0.fw` is attached already (by the boot loader), so the DVFS channel exists but has no handler for a
 request. The clock thread now asks for its files once instead of waiting two minutes, and step 4 waits 2 s.
+
+## The firmware is fine without the service: a51wifi=5 survives (9 December 2026)
+
+ESP `410bd120…` (kernel `g2b44e4d9`, command line `a51wifi=5`, otherwise the same) was written from recovery, read
+back, and booted. Log: `/tmp/log25.txt` (56,403 bytes, 951 lines).
+
+    a51wifi: step 3: MM_START_IND from the firmware: channel 0, message 0, arg 0 ... ring indices were 0/1
+    a51wifi: step 4: SM_MSG_START_CFM, WLAN started ... MIB 3602 bytes
+    a51wifi: step 5: MLME-ADD-VIF.cfm: vif 1, result 0 (SUCCESS)
+    (and the same step 5 line again, once a minute, with no recovery line anywhere)
+
+**Zero `radio recovery` lines in that log.** With the boot ROM, CFG_REQ, `START_CFM` and `ADD-VIF` done, the firmware
+lives on with nobody talking to it; the panic needs the service loop that `a51wifi=8` runs (`svc_run()`), and the log
+of the `=8` run has no `step 6` line, so the scan was not sent by the driver's own step either.
+
+So the crash is in what the service does while Darwin is up: `configd`'s scan through `svc_op_scan()`, or the HIP
+traffic the loop answers. The next boot isolates it: `a51wifi=6` sends the driver's own passive scan (`wifi_step6`, all
+37 channels) and stops there. If the firmware dies at 6, the scan request's layout is the cause; if it lives, the
+service loop's own traffic is.
+
+Prepared: `build/esp-a51wifi6.img`, `9c61ed13…`, kernel `g2b44e4d9` — not written to the tablet.
