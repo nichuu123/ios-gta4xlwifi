@@ -203,6 +203,9 @@ typedef struct efi_simple_fs {
 } efi_simple_fs;
 
 #define EFI_FILE_MODE_READ      1ULL
+#define EFI_FILE_MODE_WRITE     2ULL
+#define EFI_FILE_MODE_CREATE    4ULL
+#define EFI_FILE_ARCHIVE        0x20ULL
 /* EFI_FILE_INFO: a size, then the file's size at offset 8 (the rest -- times, attributes, the name -- is not read) */
 #define EFI_FILE_INFO_FILE_SIZE_OFFSET 8
 

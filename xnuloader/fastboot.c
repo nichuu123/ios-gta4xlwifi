@@ -103,11 +103,14 @@ loader_file_write(void)
 		fb_reply("FAIL", "the loader's volume is not available");
 		return;
 	}
-	/* 2: write, 4: create */
-	if (EFI_ERROR(root->open(root, &file, path, 2 | 4, 0)) || file == NULL) {
-		root->close(root);
-		fb_reply("FAIL", "\\EFI\\BOOT\\BOOTAA64.EFI cannot be opened");
-		return;
+	/* 2: write, 4: create; a create needs valid attribute bits, or the firmware answers EFI_INVALID_PARAMETER */
+	if (EFI_ERROR(root->open(root, &file, path, EFI_FILE_MODE_WRITE, 0)) || file == NULL) {
+		if (EFI_ERROR(root->open(root, &file, path, EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, EFI_FILE_ARCHIVE)) ||
+		    file == NULL) {
+			root->close(root);
+			fb_reply("FAIL", "\\EFI\\BOOT\\BOOTAA64.EFI cannot be opened");
+			return;
+		}
 	}
 	{
 		uint8_t info[512] __attribute__((aligned(8)));

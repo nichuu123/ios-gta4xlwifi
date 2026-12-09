@@ -839,3 +839,22 @@ is still cleared with INTCR0 each pass, which every run that lived did. Prepared
 booted: `/tmp/log30.txt` has **ten** `radio recovery` lines. So one of the other three drains also kills the firmware,
 or more than one does; the bisect there is bits 1, 2 and 4 one at a time. The only set proven to keep the firmware alive
 is `wifi_aux_mask = 0`, and that is the driver's default now. `a51wifi_aux=N` still picks any set for the next test.
+
+## `boot.log: cannot be opened (8000000000000002)` is the create's attributes (9 December 2026)
+
+Every boot printed it, three times a run, and it is not fatal (the run goes on and the raw log at 63 MiB is written):
+
+    raw log: wrote 3368 bytes at 63 MiB (0, flush 0)
+    boot.log: cannot be opened (8000000000000002)
+
+`8000000000000002` is `EFI_INVALID_PARAMETER`. `save_log_file()` in `xnuloader/log.c` asked for the file with
+`Open(root, &file, path, 2 | 4, 0)` — write and create, and attributes 0. UEFI 2.10, EFI_SIMPLE_FILE_SYSTEM.Open: when
+`EFI_FILE_MODE_CREATE` is set, `Attributes` must carry valid bits, and 0 is not one of them. So this board's firmware
+was right to refuse, and the log file never existed.
+
+Fixed in `xnuloader/log.c` and the same call in `xnuloader/fastboot.c` (the `oem loader` write): an existing file is
+opened with write alone, and a file that is not there is created with `EFI_FILE_ARCHIVE` (0x20). The mode bits are named
+in `xnuloader/efi.h` now (`EFI_FILE_MODE_WRITE`, `EFI_FILE_MODE_CREATE`, `EFI_FILE_ARCHIVE`).
+
+Built: `xnuloader/build.sh` → `loader.efi`, sha256 `b7ea958d…`, no error. **Not booted yet**: the next image carries it,
+and the check is that `\EFI\hakios\boot.log` exists on the ESP after a run and the three lines are gone.

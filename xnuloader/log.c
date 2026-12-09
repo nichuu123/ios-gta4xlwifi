@@ -314,8 +314,16 @@ save_log_file(void)
 		print("boot.log: the volume cannot be opened\n");
 		return;
 	}
-	/* 2: write, 4: create */
-	efi_status opened = root->open(root, &file, path, 2 | 4, 0);
+	/*
+	 * 2: write, 4: create. A create must carry valid attribute bits (UEFI 2.10, EFI_SIMPLE_FILE_SYSTEM.Open: a create
+	 * with Attributes 0 is EFI_INVALID_PARAMETER), and with 0 this board's firmware answered exactly that:
+	 * 0x8000000000000002 on every run, printed as "boot.log: cannot be opened". An existing file is opened with write
+	 * alone first, so a volume that refuses a create still keeps its log.
+	 */
+	efi_status opened = root->open(root, &file, path, EFI_FILE_MODE_WRITE, 0);
+	if (EFI_ERROR(opened) || file == NULL) {
+		opened = root->open(root, &file, path, EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, EFI_FILE_ARCHIVE);
+	}
 	if (EFI_ERROR(opened) || file == NULL) {
 		print("boot.log: cannot be opened (%x)\n", opened);
 		root->close(root);
