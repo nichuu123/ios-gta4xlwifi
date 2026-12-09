@@ -832,3 +832,10 @@ one by one either.
 The default is now `wifi_aux_mask = 0x7`: the to-AP ring and the two aux rings drained, the log ring not. Its interrupt
 is still cleared with INTCR0 each pass, which every run that lived did. Prepared for the tablet: `build/esp-aux7.img`,
 `79a3a891…`, `a51wifi=8 a51wifi_trace=1` with that default — not written yet.
+
+### 0x7 is not enough either; the default is now 0x0
+
+`build/esp-aux7.img` (`79a3a891…`, `a51wifi=8 a51wifi_trace=1`, log ring off, the other three drained) was written and
+booted: `/tmp/log30.txt` has **ten** `radio recovery` lines. So one of the other three drains also kills the firmware,
+or more than one does; the bisect there is bits 1, 2 and 4 one at a time. The only set proven to keep the firmware alive
+is `wifi_aux_mask = 0`, and that is the driver's default now. `a51wifi_aux=N` still picks any set for the next test.

@@ -154,13 +154,14 @@ static uint32_t svc_trace;                      /* a51wifi_trace=1: a line for e
  * a51wifi_aux=N: which shared-memory rings the service loop drains (bit 0 the HIP to-AP ring, 1 the 0x1000 aux ring,
  * 2 the 0x3000 aux ring, 3 the firmware's log ring at 0x5000).
  *
- * The log ring is off by default, and the reason is on the tablet: a51wifi=8 with all four drains on asserted the S620
- * firmware about 30 s after the service started, four times (tx 0 rx 0, only MLME-ADD-VIF.req ever sent); with only
- * that drain on (a51wifi_aux=8) it asserted the same way; with none of them (a51wifi_aux=0) it ran for minutes. The
- * other three are not implicated, so they stay on and the ring that kills it stays off until its index handling is
- * worked out. Its interrupt is still cleared each pass (INTCR0), which no run died of.
+ * All four are off by default, and the reason is on the tablet: a51wifi=8 with all four drains on asserted the S620
+ * firmware about 30 s after the service started (tx 0 rx 0, only MLME-ADD-VIF.req ever sent); with only the log ring
+ * on (a51wifi_aux=8) it asserted the same way; with the log ring off and the other three on (a51wifi_aux=7) it
+ * asserted again; with none of them (a51wifi_aux=0) it ran for minutes with the service loop going. So 0x0 is the only
+ * set that has kept it alive, and each of the other three is next to try alone. The interrupts are still cleared with
+ * INTCR0 every pass, which every run that lived did.
  */
-static uint32_t wifi_aux_mask = 0x7;
+static uint32_t wifi_aux_mask;
 static unsigned wifi_restarts;
 static uint32_t wifi_steps;
 static char wifi_state[256] = "";
