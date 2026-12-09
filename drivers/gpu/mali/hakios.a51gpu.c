@@ -1401,6 +1401,8 @@ struct acpm_channel {
 
 static vm_offset_t acpm_sram, acpm_mbox, acpm_cmu;
 static uint32_t acpm_seq, acpm_steps, acpm_mhz = 1053;
+/* What the clock thread got to, for the step 4 read that must come after the clock is raised (a51gpu_clock=1). */
+static volatile uint32_t clock_at_step3, clock_tree_ok;
 static char mali_clock_state[240];             /* said with the status line (declared above too) */
 
 static void
@@ -1660,6 +1662,7 @@ clock_thread(__unused void *parameter, __unused wait_result_t result)
 		clock_said("the ACPM channels are not what was expected");
 		return;
 	}
+	clock_tree_ok = rd(acpm_cmu + PLL_CON0_PLL_G3D) != 0 ? 1 : 0;    /* the PLL answered: the block's clock tree is readable */
 	clock_said("step 1: plugins attached %x, to attach %x; GPU PLL con0 %x", attached, wanted, rd(acpm_cmu + PLL_CON0_PLL_G3D));
 	if (acpm_steps < 2) {
 		return;
@@ -1811,6 +1814,7 @@ clock_thread(__unused void *parameter, __unused wait_result_t result)
 	clock_said("step 3: asked A53s %u, A73s %u, GPU %u kHz (%s%s%s); PLLs now A53s %u MHz, A73s %u MHz, GPU %u MHz (were "
 	    "%u, %u, %u)", want[0], want[1], want[2], answered[0] ? "a" : "-", answered[1] ? "a" : "-", answered[2] ? "a" : "-",
 	    pll_mhz(pll0), pll_mhz(pll1), pll_mhz(pllg), khz_now[0] / 1000, khz_now[1] / 1000, was / 1000);
+	clock_at_step3 = 1;                     /* (step 4 may read the GPU's registers from here) */
 
 	/*
 	 * The temperature watch, from now on, once a second: Samsung's own limits (dt thermal-zones: the big cores throttle
@@ -1951,10 +1955,15 @@ a51gpu_init(void)
 {
 	uint32_t steps = 0, status;
 	vm_offset_t pmu, cmu, mali;
+	static bool gpu_begun;
 
+	if (gpu_begun) {
+		return;                                 /* the STARTUP hook and the input layer both ask: the block once */
+	}
 	if (!PE_parse_boot_argn("a51gpu", &steps, sizeof(steps)) || steps == 0) {
 		return;                                 /* nothing is touched unless a boot-argument asks */
 	}
+	gpu_begun = true;
 
 	a51_report("a51gpu: step 1: the power domain pd-g3d and the GPU's clock controller, read\n");
 	pmu = ml_io_map(PMU_PHYS, 0x5000);
@@ -2023,6 +2032,28 @@ a51gpu_init(void)
 		if (PE_parse_boot_argn("a51gpu_clock", &clock_first, sizeof(clock_first)) && clock_first) {
 			a51_report("a51gpu: the G3D clock through ACPM first\n");
 			a51gpu_clock(cmu);
+			/*
+			 * The ask above is a thread of its own, one second away: it has to be finished before the GPU's registers are
+			 * read, or the read comes first and the last two boots (a51gpu=4) stopped there. Wait for its step 3, which
+			 * is where the levels are asked for, and do not touch the block when it did not get there.
+			 */
+			for (int i = 0; i < 500 && !clock_at_step3; i++) {
+				delay(10);
+			}
+			a51_report("a51gpu: the ACPM clock thread %s (GPU clock tree %s)\n",
+			    clock_at_step3 ? "reached its step 3" : "did not reach its step 3 in 5 s",
+			    clock_tree_ok ? "readable" : "not readable");
+		}
+	}
+	{
+		uint32_t regs_anyway = 0, clock_first = 0;
+
+		PE_parse_boot_argn("a51gpu_regs", &regs_anyway, sizeof(regs_anyway));
+		PE_parse_boot_argn("a51gpu_clock", &clock_first, sizeof(clock_first));
+		if (clock_first && !clock_at_step3 && !regs_anyway) {
+			a51_report("a51gpu: step 4 not taken: the GPU's clock was not raised, and reading a gated block stops this "
+			    "boot (a51gpu=4). a51gpu_regs=1 reads it anyway\n");
+			return;
 		}
 	}
 	a51_report("a51gpu: step 4: the GPU's registers (0x%lx)\n", MALI_PHYS);

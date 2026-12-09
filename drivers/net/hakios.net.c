@@ -184,6 +184,23 @@ dns_answer(const uint8_t *m, size_t length, unsigned *rcode, unsigned *answers, 
 static uint32_t net_names_said;         /* net_names lines written so far, both directions. */
 static bool net_names_console;          /* Also write net_names lines to the USB console ("wifi names"). */
 
+/*
+ * A "net:" line: the kernel log and the loader's live log. printf() alone does not reach that log on this board (it is
+ * how the loader reads a running kernel over USB), so a line that only printf makes is a line nobody sees there.
+ */
+static void __printflike(1, 2)
+net_say(const char *format, ...)
+{
+	char line[320];
+	va_list ap;
+
+	va_start(ap, format);
+	vsnprintf(line, sizeof(line), format, ap);
+	va_end(ap);
+	printf("%s", line);
+	loader_log_line(line);
+}
+
 
 /* One net_names line: to the kernel log, and to the USB console too when "wifi names" is on. */
 static void __printflike(1, 2)
@@ -282,12 +299,12 @@ trace_frame(const char *way, const uint8_t *frame, size_t length, size_t whole)
 	}
 	said++;
 	if (type == ETHERTYPE_IP) {
-		printf("net: %s %zu bytes: IPv4 %s %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u%s\n", way, whole, ip[9] == IPPROTO_TCP ? "TCP" :
+		net_say("net: %s %zu bytes: IPv4 %s %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u%s\n", way, whole, ip[9] == IPPROTO_TCP ? "TCP" :
 		    ip[9] == IPPROTO_UDP ? "UDP" : ip[9] == IPPROTO_ICMP ? "ICMP" : "protocol?", ip[12], ip[13], ip[14], ip[15],
 		    ports ? l4[0] << 8 | l4[1] : 0, ip[16], ip[17], ip[18], ip[19], ports ? l4[2] << 8 | l4[3] : 0,
 		    ip[9] == IPPROTO_TCP && ports && l4 + 14 <= end ? (l4[13] & 2 ? " SYN" : l4[13] & 1 ? " FIN" : l4[13] & 4 ? " RST" : "") : "");
 	} else {
-		printf("net: %s %zu bytes: %s (type %#x) to %02x:%02x:%02x:%02x:%02x:%02x\n", way, whole, type == ETHERTYPE_ARP ? "ARP" :
+		net_say("net: %s %zu bytes: %s (type %#x) to %02x:%02x:%02x:%02x:%02x:%02x\n", way, whole, type == ETHERTYPE_ARP ? "ARP" :
 		    type == ETHERTYPE_IPV6 ? "IPv6" : "?", type, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
 	}
 }
@@ -365,7 +382,7 @@ net_seen_dhcp(const uint8_t *bootp, const uint8_t *end)
 
 		ipv4_text(dns[0], first, sizeof(first));
 		ipv4_text(dns[1], second, sizeof(second));
-		printf("net: DHCP gives the DNS server%s %s%s%s\n", count > 1 ? "s" : "", first, count > 1 ? " and " : "",
+		net_say("net: DHCP gives the DNS server%s %s%s%s\n", count > 1 ? "s" : "", first, count > 1 ? " and " : "",
 		    count > 1 ? second : "");
 		memcpy(net_seen.dns, dns, sizeof(dns));
 		net_seen.dns_count = count;
@@ -386,7 +403,7 @@ net_seen_in(const uint8_t *frame, size_t length)
 		net_seen.in_too_big++;
 		net_seen.in_too_big_last = (uint32_t)length;
 		if (net_seen.in_too_big <= 8) {
-			printf("net: a frame of %zu bytes came in, more than %u: dropped\n", length, HAKIOS_NET_FRAME_MAX);
+			net_say("net: a frame of %zu bytes came in, more than %u: dropped\n", length, HAKIOS_NET_FRAME_MAX);
 		}
 		return;
 	}
@@ -544,7 +561,7 @@ net_ioctl(ifnet_t ifp, u_long command, void *data)
 		proc_selfname(who, sizeof(who));
 		if (strcmp(who, "configd") != 0) {
 			net_ioctls_said++;
-			printf("net: en0 is asked %#lx by %s\n", command, who);
+			net_say("net: en0 is asked %#lx by %s\n", command, who);
 		}
 	}
 	switch (command) {
@@ -615,7 +632,7 @@ hakios_net_link_state_unit(unsigned unit, bool up)
 		return;
 	}
 	n->up = up;
-	printf("net: en%u's link (%s) is %s\n", n->unit, n->link->name, up ? "up" : "down");
+	net_say("net: en%u's link (%s) is %s\n", n->unit, n->link->name, up ? "up" : "down");
 	net_link_event(n->ifp, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF);
 }
 
@@ -643,7 +660,7 @@ net_thread(void *parameter, __unused wait_result_t result)
 		total = n->count.sent + n->count.received + n->count.dropped_out + n->count.dropped_in;
 		if (tick % 8192 == 0 && total != said) {
 			said = total;
-			printf("net: en%u so far %llu frames sent (%llu bytes), %llu received (%llu bytes); dropped: %llu out, %llu in\n",
+			net_say("net: en%u so far %llu frames sent (%llu bytes), %llu received (%llu bytes); dropped: %llu out, %llu in\n",
 			    n->unit, n->count.sent, n->count.sent_bytes, n->count.received, n->count.received_bytes,
 			    n->count.dropped_out, n->count.dropped_in);
 		}
@@ -689,11 +706,11 @@ hakios_net_attach(const struct hakios_net_link *link)
 	errno_t error;
 
 	if (n == NULL) {
-		printf("net: there is no unit %u for %s\n", unit, link->name);
+		net_say("net: there is no unit %u for %s\n", unit, link->name);
 		return false;
 	}
 	if (n->link != NULL) {
-		printf("net: en%u is on %s already; %s is not attached\n", unit, n->link->name, link->name);
+		net_say("net: en%u is on %s already; %s is not attached\n", unit, n->link->name, link->name);
 		return false;
 	}
 	snprintf(uniqueid, sizeof(uniqueid), "hakios-en%u", unit);
@@ -703,7 +720,7 @@ hakios_net_attach(const struct hakios_net_link *link)
 	lck_mtx_init(&n->tx_lock, &net_lck_grp, LCK_ATTR_NULL);
 	error = ifnet_allocate_extended(&init, &ifp);
 	if (error != 0) {
-		printf("net: the interface en%u cannot be made: error %d\n", unit, error);
+		net_say("net: the interface en%u cannot be made: error %d\n", unit, error);
 		n->link = NULL;
 		return false;
 	}
@@ -716,7 +733,7 @@ hakios_net_attach(const struct hakios_net_link *link)
 	ifnet_set_offload(ifp, 0);
 	error = ifnet_attach(ifp, NULL);
 	if (error != 0) {
-		printf("net: the interface en%u cannot be attached: error %d\n", unit, error);
+		net_say("net: the interface en%u cannot be attached: error %d\n", unit, error);
 		ifnet_release(ifp);
 		n->link = NULL;
 		return false;
@@ -729,10 +746,10 @@ hakios_net_attach(const struct hakios_net_link *link)
 	}
 	if (link->wireless) {
 		/* The address of a wireless interface is not logged. HakiosWLANStart is given the BSD name (enN) and the address. */
-		printf("net: en%u attached on %s (a radio), link %s\n", unit, link->name, n->up ? "up" : "down");
+		net_say("net: en%u attached on %s (a radio), link %s\n", unit, link->name, n->up ? "up" : "down");
 		HakiosWLANStart(uniqueid + 7, address);
 	} else {
-		printf("net: en%u attached on %s, address %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", unit, link->name, address[0],
+		net_say("net: en%u attached on %s, address %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", unit, link->name, address[0],
 		    address[1], address[2], address[3], address[4], address[5], n->up ? "up" : "down");
 	}
 	if (kernel_thread_start(net_thread, n, &thread) == KERN_SUCCESS) {

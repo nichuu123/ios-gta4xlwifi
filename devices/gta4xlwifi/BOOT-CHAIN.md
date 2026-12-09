@@ -616,3 +616,44 @@ record is eight zeros. That is where Wi-Fi stands: hardware and firmware proven 
 
 `hakios_net_attach` returned false. The `net:` lines that would say which check failed go through `printf`, which does
 not reach this board's live log, so the reason is not yet known; they are the next thing to send through the log path.
+
+## en0 was never refused, and the radio was started twice (9 December 2026)
+
+The run of ESP `b574a4f5…` (`/tmp/log22.txt`) was read again for the two open questions, and it answers both:
+
+- **`en0` is attached.** No line in that log says `attached on` because `printf` does not reach the loader's live log
+  on this board, but `EN0 HAS A LINK ALREADY` is the net layer's `n->link != NULL`: en0 was made, on this radio, by
+  the first start of the driver.
+- **The radio is started twice.** `a51wifi_init()` is reached from the kernel's `STARTUP(EARLY_BOOT)` hook *and*
+  from `hakios_input_init()` (`drivers/input/hakios.input.c`), so two threads wait for `fw/mx140.bin` and each starts
+  the core. The log's second pass says so itself: step 1 finds `CTRL_S 1` (the start bit of the first pass), and step 2
+  stops with `the core is not as step 1 found it`. The second pass then calls `svc_attach_interface()` and prints the
+  `EN0 HAS A LINK ALREADY` line, which is why it looked like an attach failure.
+
+What was changed, all of it in the drivers and none of it seen on the tablet yet:
+
+| Where | Change |
+| --- | --- |
+| `drivers/net/hakios.net.c` | every `net:` line goes through a `net_say()` that also calls `loader_log_line()`, so the live log carries what the net layer does (this was the first item of the Wi-Fi plan) |
+| `drivers/wifi/a51/hakios.a51wifi.c` | `a51wifi_init()` runs once (`wifi_begun`), so one start, one `en0`; the attach message now says that the net layer's own line names the link | 
+| same | step 2 takes back a start bit left set by an earlier pass when the sequencer is idle (`CTRL_S 1`, state 0) instead of stopping |
+| same | the `wifi_dump` tail was written to the loader log three times; once now |
+| `drivers/gpu/mali/hakios.a51gpu.c` | `a51gpu_init()` runs once (`gpu_begun`), as above |
+
+### The GPU's clock had to come first, but did not
+
+`a51gpu=4 a51gpu_clock=1` was the planned order for the GPU's registers: ask ACPM for the G3D clock, then read. In the
+code the ask was a `thread_call` one second away, and the register read came straight after it, so the read always won:
+the boot would have stopped at `a51gpu: step 4` again, whatever ACPM answered. Two changes make the order real:
+
+- step 4 waits (at most 5 s) for the clock thread to reach its step 3, where the DVFS levels are asked for, and says
+  whether it got there and whether the GPU's own clock tree answered (`PLL_G3D` read back);
+- with `a51gpu_clock=1`, a clock that did not get raised stops step 4 with a line saying so instead of reading a gated
+  block. `a51gpu_regs=1` reads it anyway.
+
+Built on 9 December: kernel `2.1.13-scion-darwin22.5-exynos9611-g7e6377ed-dirty`, 15,520,040 bytes; ESP
+`f8b8b00e…`, payload 19,923,712 bytes, command line `… a51gpu=4 a51gpu_clock=1 a51wifi=8 …`. The three drivers
+(`hakios.net.o`, `hakios.a51wifi.o`, `hakios.a51gpu.o`) compiled without a warning and the kernel linked; only the
+kext symbol-set steps failed, as they always do here. **None of it has run:** the image still has to be written from
+Lineage recovery (`dd if=/tmp/hakios-esp.img of=/dev/block/by-name/userdata bs=1M`), and that write needs the owner's
+yes.

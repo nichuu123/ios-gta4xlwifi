@@ -147,6 +147,8 @@ static LCK_GRP_DECLARE(a51wifi_lck_grp, "a51wifi");
 static LCK_MTX_DECLARE(svc_lock, &a51wifi_lck_grp);     /* the pools and the from-host queues: one sender at a time */
 
 static bool wifi_recovering, wifi_transport_fault, svc_attached;
+/* Both a STARTUP hook and the input layer call the init; the radio is started once, and en0 is made once. */
+static bool wifi_begun;
 static unsigned wifi_restarts;
 static uint32_t wifi_steps;
 static char wifi_state[256] = "";
@@ -1945,7 +1947,8 @@ svc_attach_interface(void)
 {
 	memcpy(svc_link.address, station_address, 6);
 	if (!hakios_net_attach(&svc_link)) {
-		wifi_report("a51wifi: EN0 HAS A LINK ALREADY: the radio is not Darwin's Wi-Fi\n");
+		/* the net layer's own line says which link en0 has: read that one, not this */
+		wifi_report("a51wifi: en0 was not made on this radio (the net layer's line above says what it is on)\n");
 	}
 }
 
@@ -2486,7 +2489,6 @@ wifi_step4(vm_offset_t mbox, uint32_t heap_end)
 		dump_words("log", (const uint32_t *)(mx + 0x5000), log_words <= 256 ? log_words : 256);
 		printf("%s", wifi_dump);
 		loader_log_line(wifi_dump);
-	loader_log_line(wifi_dump);
 		wifi_report("a51wifi: step 4 detail: panic record %s; to-AP slots %s; v4 filled by the firmware: compat %x SAP %x %x %x %x "
 		    "build %u patch %u; log stream indices %u/%u, its first words %x %x %x %x\n", panic, slots, rd(v4 + 8),
 		    *(volatile uint16_t *)(v4 + 12), *(volatile uint16_t *)(v4 + 14), *(volatile uint16_t *)(v4 + 16),
@@ -2529,7 +2531,15 @@ wifi_step2(const uint8_t *fw, uint64_t size)
 		return;
 	}
 	uint32_t sequencer = (rd(pmu + CENTRAL_SEQ_WLBT_STATUS) >> 16) & 0xff;
-	if (sequencer != (wifi_restarts ? 0x80u : 0u) || (!wifi_restarts && (rd(pmu + WLBT_CTRL_S) & WLBT_START))) {
+	bool start_bit = (rd(pmu + WLBT_CTRL_S) & WLBT_START) != 0;
+	if (!wifi_restarts && start_bit && sequencer == 0) {
+		/* an earlier start of ours left the bit set and the sequencer is idle again: the bit is ours to take back */
+		wr(pmu + WLBT_CTRL_S, rd(pmu + WLBT_CTRL_S) & ~WLBT_START);
+		wr(pmu + WLBT_CTRL_NS, rd(pmu + WLBT_CTRL_NS) & ~MASK_PWR_REQ);
+		__asm__ volatile ("dsb sy" : : : "memory");
+		wifi_report("a51wifi: step 2: the start bit of an earlier run is set with the sequencer idle (CTRL_S %x): cleared\n",
+		    rd(pmu + WLBT_CTRL_S));
+	} else if (sequencer != (wifi_restarts ? 0x80u : 0u) || (!wifi_restarts && start_bit)) {
 		wifi_said("step 2: the core is not as step 1 found it (STATUS %x CTRL_S %x): stopping",
 		    rd(pmu + CENTRAL_SEQ_WLBT_STATUS), rd(pmu + WLBT_CTRL_S));
 		return;
@@ -2816,8 +2826,6 @@ wifi_thread(__unused void *parameter, __unused wait_result_t result)
 		if (wifi_dump[0]) {
 			printf("%s", wifi_dump);
 			loader_log_line(wifi_dump);
-		loader_log_line(wifi_dump);
-	loader_log_line(wifi_dump);
 		}
 	}
 }
@@ -2840,9 +2848,13 @@ a51wifi_init(void)
 	vm_offset_t pmu, mbox;
 	uint64_t deadline;
 
+	if (wifi_begun) {
+		return;                         /* the STARTUP hook and the input layer both ask; the radio starts once */
+	}
 	if (!PE_parse_boot_argn("a51wifi", &wifi_steps, sizeof(wifi_steps)) || wifi_steps == 0) {
 		return;                         /* nothing is touched unless a boot-argument asks */
 	}
+	wifi_begun = true;
 	wifi_report("a51wifi: step 1: the PMU's WLBT registers and the AP-WLBT mailbox, read\n");
 	pmu = ml_io_map(PMU_PHYS, 0x1000);
 	mbox = ml_io_map(MBOX_PHYS, 0x1000);
