@@ -235,7 +235,7 @@ gpu_page(vm_size_t size, uint64_t *phys)
 	*phys = kvtophys(va);
 	for (vm_size_t off = 0; off < size; off += 4096) {
 		if (kvtophys(va + off) != *phys + off) {
-			printf("a51gpu: the memory at %lx is not in one piece\n", va);
+			a51_report("a51gpu: the memory at %lx is not in one piece\n", va);
 			kmem_free(kernel_map, va, round_page(size));
 			*phys = 0;
 			return 0;
@@ -255,29 +255,29 @@ a51gpu_jobs(vm_offset_t mali, uint32_t steps)
 	uint32_t v;
 	uint32_t shaders = rd(mali + SHADER_PRESENT_LO), tilers = rd(mali + TILER_PRESENT_LO), l2 = rd(mali + L2_PRESENT_LO);
 
-	printf("a51gpu: step 5: soft reset (GPU_CMD := SOFT_RESET, wait for RESET_COMPLETED)\n");
+	a51_report("a51gpu: step 5: soft reset (GPU_CMD := SOFT_RESET, wait for RESET_COMPLETED)\n");
 	wr(mali + GPU_IRQ_MASK, 0);                     /* no interrupts: everything here is polled */
 	wr(mali + JOB_INT_MASK, 0);
 	wr(mali + MMU_INT_MASK, 0);
 	wr(mali + GPU_IRQ_CLEAR, 0xffffffff);
 	wr(mali + GPU_CMD, GPU_CMD_SOFT_RESET);
 	if (!wait_for(mali + GPU_IRQ_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED, 100000, &v)) {
-		printf("a51gpu: no reset after 100 ms (GPU_IRQ_RAWSTAT %x): stopping\n", v);
+		a51_report("a51gpu: no reset after 100 ms (GPU_IRQ_RAWSTAT %x): stopping\n", v);
 		return false;
 	}
 	wr(mali + GPU_IRQ_CLEAR, 0xffffffff);
 	wr(mali + JOB_INT_CLEAR, 0xffffffff);
 	wr(mali + MMU_INT_CLEAR, 0xffffffff);
-	printf("a51gpu: reset done (GPU_IRQ_RAWSTAT was %x), GPU_STATUS %x, GPU_ID %08x\n", v, rd(mali + GPU_STATUS),
+	a51_report("a51gpu: reset done (GPU_IRQ_RAWSTAT was %x), GPU_STATUS %x, GPU_ID %08x\n", v, rd(mali + GPU_STATUS),
 	    rd(mali + GPU_ID));
 	if (steps < 6) {
 		return false;
 	}
 
-	printf("a51gpu: step 6: power on L2 %x, then shader cores %x and tiler %x\n", l2, shaders, tilers);
+	a51_report("a51gpu: step 6: power on L2 %x, then shader cores %x and tiler %x\n", l2, shaders, tilers);
 	wr(mali + L2_PWRON_LO, l2);
 	if (!wait_for(mali + L2_READY_LO, l2, l2, 20000, &v)) {
-		printf("a51gpu: L2 not ready after 20 ms (L2_READY %x, L2_PWRTRANS %x): stopping\n", v,
+		a51_report("a51gpu: L2 not ready after 20 ms (L2_READY %x, L2_PWRTRANS %x): stopping\n", v,
 		    rd(mali + L2_PWRTRANS_LO));
 		return false;
 	}
@@ -285,10 +285,10 @@ a51gpu_jobs(vm_offset_t mali, uint32_t steps)
 	wr(mali + TILER_PWRON_LO, tilers);
 	bool sh = wait_for(mali + SHADER_READY_LO, shaders, shaders, 20000, NULL);
 	bool ti = wait_for(mali + TILER_READY_LO, tilers, tilers, 20000, NULL);
-	printf("a51gpu: ready: L2 %x, shader cores %x, tiler %x (GPU_IRQ_RAWSTAT %x)\n", rd(mali + L2_READY_LO),
+	a51_report("a51gpu: ready: L2 %x, shader cores %x, tiler %x (GPU_IRQ_RAWSTAT %x)\n", rd(mali + L2_READY_LO),
 	    rd(mali + SHADER_READY_LO), rd(mali + TILER_READY_LO), rd(mali + GPU_IRQ_RAWSTAT));
 	if (!sh || !ti) {
-		printf("a51gpu: not every core came on (SHADER_PWRTRANS %x): stopping\n", rd(mali + SHADER_PWRTRANS_LO));
+		a51_report("a51gpu: not every core came on (SHADER_PWRTRANS %x): stopping\n", rd(mali + SHADER_PWRTRANS_LO));
 		return false;
 	}
 	if (steps < 7) {
@@ -301,12 +301,12 @@ a51gpu_jobs(vm_offset_t mali, uint32_t steps)
 	 * Mali's way), read and write (HAP 3 << 6), outer shareable (2 << 8), attribute index 0 (MEMATTR 0x88, what
 	 * Panfrost uses for memory the GPU and processor do not keep coherent).
 	 */
-	printf("a51gpu: step 7: page tables and address space 0\n");
+	a51_report("a51gpu: step 7: page tables and address space 0\n");
 	uint64_t tables_pa, data_pa;
 	vm_offset_t tables = gpu_page(0x4000, &tables_pa);
 	vm_offset_t data = gpu_page(0x4000, &data_pa);
 	if (!tables || !data) {
-		printf("a51gpu: no memory for the tables or the job: stopping\n");
+		a51_report("a51gpu: no memory for the tables or the job: stopping\n");
 		return false;
 	}
 	uint64_t *l0 = (uint64_t *)tables, *l1 = (uint64_t *)(tables + 0x1000);
@@ -319,7 +319,7 @@ a51gpu_jobs(vm_offset_t mali, uint32_t steps)
 	}
 	to_memory(tables, 0x4000);
 	uint64_t transtab = tables_pa | AS_TRANSTAB_READ_INNER | AS_TRANSTAB_ADRMODE_TABLE;
-	printf("a51gpu: tables at %llx, test page at %llx -> GPU %llx; TRANSTAB %llx, MEMATTR %llx\n", tables_pa, data_pa,
+	a51_report("a51gpu: tables at %llx, test page at %llx -> GPU %llx; TRANSTAB %llx, MEMATTR %llx\n", tables_pa, data_pa,
 	    (uint64_t)GPU_TEST_VA, transtab, (uint64_t)MALI_MEMATTR);
 	wr(mali + AS_TRANSTAB_LO(0), (uint32_t)transtab);
 	wr(mali + AS_TRANSTAB_HI(0), (uint32_t)(transtab >> 32));
@@ -327,10 +327,10 @@ a51gpu_jobs(vm_offset_t mali, uint32_t steps)
 	wr(mali + AS_MEMATTR_HI(0), (uint32_t)(MALI_MEMATTR >> 32));
 	wr(mali + AS_COMMAND(0), AS_COMMAND_UPDATE);
 	if (!wait_for(mali + AS_STATUS(0), AS_STATUS_AS_ACTIVE, 0, 10000, &v)) {
-		printf("a51gpu: address space 0 still busy after 10 ms (AS_STATUS %x): stopping\n", v);
+		a51_report("a51gpu: address space 0 still busy after 10 ms (AS_STATUS %x): stopping\n", v);
 		return false;
 	}
-	printf("a51gpu: address space 0 set (AS_STATUS %x, MMU_INT_RAWSTAT %x)\n", v, rd(mali + MMU_INT_RAWSTAT));
+	a51_report("a51gpu: address space 0 set (AS_STATUS %x, MMU_INT_RAWSTAT %x)\n", v, rd(mali + MMU_INT_RAWSTAT));
 	if (steps < 8) {
 		return false;
 	}
@@ -340,7 +340,7 @@ a51gpu_jobs(vm_offset_t mali, uint32_t steps)
 	 * finished. Job header (32 bytes): word 4 = 64-bit descriptor (bit 0) | type 2 "write value" (bits 1..7) |
 	 * index 1 (bits 16..31). Payload at +32: address (64 bits), type 6 "immediate 32", the value at +48.
 	 */
-	printf("a51gpu: step 8: a write-value job on job slot %u\n", TEST_JS);
+	a51_report("a51gpu: step 8: a write-value job on job slot %u\n", TEST_JS);
 	volatile uint32_t *job = (volatile uint32_t *)data;
 	volatile uint32_t *result = (volatile uint32_t *)(data + 0x100);
 	*result = 0x5a5a5a5a;
@@ -371,18 +371,18 @@ a51gpu_jobs(vm_offset_t mali, uint32_t steps)
 		}
 	}
 	to_memory(data, 0x200);                         /* forget what the cache held: read what the GPU wrote */
-	printf("a51gpu: JOB_INT_RAWSTAT %x (done bit %u, failed bit %u), JS_STATUS %x, JS_HEAD %x\n", v, TEST_JS,
+	a51_report("a51gpu: JOB_INT_RAWSTAT %x (done bit %u, failed bit %u), JS_STATUS %x, JS_HEAD %x\n", v, TEST_JS,
 	    TEST_JS + 16, rd(mali + JS_STATUS(TEST_JS)), rd(mali + JS_HEAD_LO(TEST_JS)));
-	printf("a51gpu: job header: exception status %x, first incomplete task %x; result %x (wanted %x)\n", job[0],
+	a51_report("a51gpu: job header: exception status %x, first incomplete task %x; result %x (wanted %x)\n", job[0],
 	    job[1], *result, TEST_VALUE);
-	printf("a51gpu: MMU_INT_RAWSTAT %x, AS0 fault status %x at %x, GPU_FAULT_STATUS %x, GPU_IRQ_RAWSTAT %x\n",
+	a51_report("a51gpu: MMU_INT_RAWSTAT %x, AS0 fault status %x at %x, GPU_FAULT_STATUS %x, GPU_IRQ_RAWSTAT %x\n",
 	    rd(mali + MMU_INT_RAWSTAT), rd(mali + AS_FAULTSTATUS(0)), rd(mali + AS_FAULTADDRESS_LO(0)),
 	    rd(mali + GPU_FAULT_STATUS), rd(mali + GPU_IRQ_RAWSTAT));
 	bool ran = finished && (v & (1u << TEST_JS)) && *result == TEST_VALUE;
 	if (ran) {
-		printf("a51gpu: the GPU ran a job: it wrote %x through its own MMU\n", *result);
+		a51_report("a51gpu: the GPU ran a job: it wrote %x through its own MMU\n", *result);
 	} else {
-		printf("a51gpu: the job did not finish as hoped\n");
+		a51_report("a51gpu: the job did not finish as hoped\n");
 	}
 	wr(mali + JOB_INT_CLEAR, 0xffffffff);
 	return ran;
@@ -517,7 +517,7 @@ trouble(const char *format, ...)
 	va_start(ap, format);
 	vsnprintf(at, sizeof(mali_trouble[0]), format, ap);
 	va_end(ap);
-	printf("a51gpu: %s\n", at);
+	a51_report("a51gpu: %s\n", at);
 }
 
 static inline uint32_t
@@ -595,7 +595,7 @@ as_wait(void)
 	uint32_t v;
 
 	if (!wait_for(kmali + AS_STATUS(0), AS_STATUS_AS_ACTIVE, 0, 10000, &v)) {
-		printf("a51gpu: address space 0 stays busy (AS_STATUS %x)\n", v);
+		a51_report("a51gpu: address space 0 stays busy (AS_STATUS %x)\n", v);
 		return false;
 	}
 	return true;
@@ -818,7 +818,7 @@ mali_start_next(void)
 	    JS_CONFIG_END_FLUSH_CLEAN_INVALIDATE);
 	mwr(JS_COMMAND_NEXT(slot), JS_COMMAND_START);
 	if (mali_log) {
-		printf("a51gpu: job %u started on slot %u (chain at %llx)\n", mali_running, slot, jc);
+		a51_report("a51gpu: job %u started on slot %u (chain at %llx)\n", mali_running, slot, jc);
 	}
 }
 
@@ -936,14 +936,14 @@ mali_reset(const char *why)
 	uint32_t v;
 
 	mali_resets++;
-	printf("a51gpu: resetting the GPU (%s; reset %u)\n", why, mali_resets);
+	a51_report("a51gpu: resetting the GPU (%s; reset %u)\n", why, mali_resets);
 	mwr(GPU_IRQ_MASK, 0);
 	mwr(JOB_INT_MASK, 0);
 	mwr(MMU_INT_MASK, 0);
 	mwr(GPU_IRQ_CLEAR, 0xffffffff);
 	mwr(GPU_CMD, GPU_CMD_SOFT_RESET);
 	if (!wait_for(kmali + GPU_IRQ_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED, 100000, &v)) {
-		printf("a51gpu: no reset after 100 ms (GPU_IRQ_RAWSTAT %x)\n", v);
+		a51_report("a51gpu: no reset after 100 ms (GPU_IRQ_RAWSTAT %x)\n", v);
 	}
 	mali_power_on();
 	as_enable();
@@ -1016,7 +1016,7 @@ mali_jobs_check(void)
 		mali_reset("a job failed");
 	} else if (raw & (1u << slot)) {
 		if (mali_log) {
-			printf("a51gpu: job %u done\n", mali_running);
+			a51_report("a51gpu: job %u done\n", mali_running);
 		}
 		mali_retire(true);
 	}
@@ -1177,7 +1177,7 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 	mali_l1 = mali_table(&pa);
 	if (mali_l0 == NULL || mali_l1 == NULL) {
 		lck_mtx_unlock(&mali_lock);
-		printf("a51gpu: no memory for the GPU's tables: not kept\n");
+		a51_report("a51gpu: no memory for the GPU's tables: not kept\n");
 		return;
 	}
 	to_memory((vm_offset_t)mali_l1, 0x1000);
@@ -1196,10 +1196,10 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 
 		attached[i] = kr == KERN_SUCCESS;
 		if (!attached[i]) {
-			printf("a51gpu: interrupt %u (%s) cannot be had (%d): it is looked for instead\n", IRQ_GPU + i, names[i], kr);
+			a51_report("a51gpu: interrupt %u (%s) cannot be had (%d): it is looked for instead\n", IRQ_GPU + i, names[i], kr);
 		}
 	}
-	printf("a51gpu: THE GPU STAYS ON for programs: address space 0 at %llx, interrupts %u/%u/%u; the service HakiosMali\n",
+	a51_report("a51gpu: THE GPU STAYS ON for programs: address space 0 at %llx, interrupts %u/%u/%u; the service HakiosMali\n",
 	    mali_transtab, IRQ_GPU, IRQ_JOB, IRQ_MMU);
 	HakiosMaliStart();
 
@@ -1247,7 +1247,7 @@ mali_worker(__unused void *parameter, __unused wait_result_t result)
 		for (uint32_t i = 0; i < 3; i++) {
 			if ((pending & (1u << i)) && !mali_irq_seen[i]) {
 				mali_irq_seen[i] = true;
-				printf("a51gpu: interrupt %u (%s) arrives\n", IRQ_GPU + i, names[i]);
+				a51_report("a51gpu: interrupt %u (%s) arrives\n", IRQ_GPU + i, names[i]);
 			}
 		}
 		lck_mtx_lock(&mali_lock);
@@ -1333,7 +1333,7 @@ mali_keep(vm_offset_t mali)
 	mali_param_value[38] = __builtin_popcountll(mali_l2);  /* NR_CORE_GROUPS */
 	mali_param_value[39] = mrd(THREAD_TLS_ALLOC);
 	mali_param_value[40] = mrd(AFBC_FEATURES);              /* (41, 42: the timestamp ones, not answered) */
-	printf("a51gpu: kept: core features %x, thread features %x (max threads %u, workgroup %u), texture features %x %x %x %x\n",
+	a51_report("a51gpu: kept: core features %x, thread features %x (max threads %u, workgroup %u), texture features %x %x %x %x\n",
 	    mali_param_value[9], mali_param_value[13], mali_param_value[14], mali_param_value[15], mali_param_value[18],
 	    mali_param_value[19], mali_param_value[20], mali_param_value[21]);
 	mali_call = thread_call_allocate(mali_start, NULL);
@@ -1938,7 +1938,7 @@ a51gpu_clock(vm_offset_t cmu)
 	acpm_sram = ml_io_map(ACPM_SRAM_PHYS, ACPM_SRAM_SIZE);
 	acpm_mbox = ml_io_map(ACPM_MBOX_PHYS, 0x1000);
 	if (!acpm_sram || !acpm_mbox) {
-		printf("a51gpu: cannot map ACPM's SRAM or mailbox\n");
+		a51_report("a51gpu: cannot map ACPM's SRAM or mailbox\n");
 		return;
 	}
 	clock_call = thread_call_allocate(clock_start, NULL);
@@ -1956,18 +1956,18 @@ a51gpu_init(void)
 		return;                                 /* nothing is touched unless a boot-argument asks */
 	}
 
-	printf("a51gpu: step 1: the power domain pd-g3d and the GPU's clock controller, read\n");
+	a51_report("a51gpu: step 1: the power domain pd-g3d and the GPU's clock controller, read\n");
 	pmu = ml_io_map(PMU_PHYS, 0x5000);
 	cmu = ml_io_map(CMU_G3D_PHYS, 0x4000);
 	if (!pmu || !cmu) {
-		printf("a51gpu: cannot map the PMU or CMU_G3D\n");
+		a51_report("a51gpu: cannot map the PMU or CMU_G3D\n");
 		return;
 	}
 	status = rd(pmu + G3D_STATUS);
-	printf("a51gpu: G3D_CONFIGURATION %x, G3D_STATUS %x (on: low 4 bits all set)\n", rd(pmu + G3D_CONFIGURATION), status);
+	a51_report("a51gpu: G3D_CONFIGURATION %x, G3D_STATUS %x (on: low 4 bits all set)\n", rd(pmu + G3D_CONFIGURATION), status);
 	if ((status & G3D_LOCAL_PWR_MASK) == G3D_LOCAL_PWR_MASK) {
 		/* the clock controller sits inside the domain: read it only while the domain is on */
-		printf("a51gpu: CMU_G3D: SWITCH_USER mux %x, PLL_G3D con0 %x, BUSD mux %x, BUSP div %x\n",
+		a51_report("a51gpu: CMU_G3D: SWITCH_USER mux %x, PLL_G3D con0 %x, BUSD mux %x, BUSP div %x\n",
 		    rd(cmu + PLL_CON0_MUX_G3D_SWITCH_USER), rd(cmu + PLL_CON0_PLL_G3D), rd(cmu + CLK_CON_MUX_G3D_BUSD),
 		    rd(cmu + CLK_CON_DIV_G3D_BUSP));
 	}
@@ -1976,7 +1976,7 @@ a51gpu_init(void)
 	}
 
 	if ((status & G3D_LOCAL_PWR_MASK) != G3D_LOCAL_PWR_MASK) {
-		printf("a51gpu: step 2: the power domain on (G3D_CONFIGURATION := 0xf)\n");
+		a51_report("a51gpu: step 2: the power domain on (G3D_CONFIGURATION := 0xf)\n");
 		wr(pmu + G3D_CONFIGURATION, (rd(pmu + G3D_CONFIGURATION) & ~G3D_LOCAL_PWR_MASK) | G3D_LOCAL_PWR_MASK);
 		for (int i = 0; i < 10000; i++) {       /* 10 ms */
 			status = rd(pmu + G3D_STATUS);
@@ -1985,47 +1985,47 @@ a51gpu_init(void)
 			}
 			delay(1);
 		}
-		printf("a51gpu: G3D_STATUS %x\n", status);
+		a51_report("a51gpu: G3D_STATUS %x\n", status);
 		if ((status & G3D_LOCAL_PWR_MASK) != G3D_LOCAL_PWR_MASK) {
-			printf("a51gpu: the domain does not come on (its supply off?): stopping\n");
+			a51_report("a51gpu: the domain does not come on (its supply off?): stopping\n");
 			return;
 		}
-		printf("a51gpu: CMU_G3D: SWITCH_USER mux %x, PLL_G3D con0 %x, BUSD mux %x, BUSP div %x\n",
+		a51_report("a51gpu: CMU_G3D: SWITCH_USER mux %x, PLL_G3D con0 %x, BUSD mux %x, BUSP div %x\n",
 		    rd(cmu + PLL_CON0_MUX_G3D_SWITCH_USER), rd(cmu + PLL_CON0_PLL_G3D), rd(cmu + CLK_CON_MUX_G3D_BUSD),
 		    rd(cmu + CLK_CON_DIV_G3D_BUSP));
 	} else {
-		printf("a51gpu: step 2: the power domain is on already\n");
+		a51_report("a51gpu: step 2: the power domain is on already\n");
 	}
 	if (steps < 3) {
 		return;
 	}
 
-	printf("a51gpu: step 3: SMC 0x%lx (wake, 0x%lx, runtime pm): the domain's protection settings restored\n",
+	a51_report("a51gpu: step 3: SMC 0x%lx (wake, 0x%lx, runtime pm): the domain's protection settings restored\n",
 	    SMC_CMD_PREPARE_PD_ONOFF, G3D_NEED_SMC);
 	int64_t ret = smc(SMC_CMD_PREPARE_PD_ONOFF, EXYNOS_WAKEUP_PD_DOWN, G3D_NEED_SMC, EXYNOS_PD_RUNTIME_PM);
-	printf("a51gpu: the secure monitor answers %lld\n", ret);
+	a51_report("a51gpu: the secure monitor answers %lld\n", ret);
 	if (ret != 0) {
-		printf("a51gpu: stopping\n");
+		a51_report("a51gpu: stopping\n");
 		return;
 	}
 	if (steps < 4) {
 		return;
 	}
 
-	printf("a51gpu: step 4: the GPU's registers (0x%lx)\n", MALI_PHYS);
+	a51_report("a51gpu: step 4: the GPU's registers (0x%lx)\n", MALI_PHYS);
 	mali = ml_io_map(MALI_PHYS, MALI_SIZE);
 	if (!mali) {
-		printf("a51gpu: cannot map the GPU\n");
+		a51_report("a51gpu: cannot map the GPU\n");
 		return;
 	}
 	uint32_t id = rd(mali + GPU_ID);
-	printf("a51gpu: GPU_ID %08x: product %04x (0x6221 is a Mali-G72), version r%up%u\n", id, id >> 16,
+	a51_report("a51gpu: GPU_ID %08x: product %04x (0x6221 is a Mali-G72), version r%up%u\n", id, id >> 16,
 	    (id >> 12) & 0xf, (id >> 4) & 0xf);
-	printf("a51gpu: L2_FEATURES %x, TILER_FEATURES %x, MEM_FEATURES %x, MMU_FEATURES %x\n", rd(mali + L2_FEATURES),
+	a51_report("a51gpu: L2_FEATURES %x, TILER_FEATURES %x, MEM_FEATURES %x, MMU_FEATURES %x\n", rd(mali + L2_FEATURES),
 	    rd(mali + TILER_FEATURES), rd(mali + MEM_FEATURES), rd(mali + MMU_FEATURES));
-	printf("a51gpu: AS_PRESENT %x, JS_PRESENT %x, GPU_STATUS %x, GPU_IRQ_RAWSTAT %x\n", rd(mali + AS_PRESENT),
+	a51_report("a51gpu: AS_PRESENT %x, JS_PRESENT %x, GPU_STATUS %x, GPU_IRQ_RAWSTAT %x\n", rd(mali + AS_PRESENT),
 	    rd(mali + JS_PRESENT), rd(mali + GPU_STATUS), rd(mali + GPU_IRQ_RAWSTAT));
-	printf("a51gpu: present: shader cores %x, tilers %x, L2 %x\n", rd(mali + SHADER_PRESENT_LO),
+	a51_report("a51gpu: present: shader cores %x, tilers %x, L2 %x\n", rd(mali + SHADER_PRESENT_LO),
 	    rd(mali + TILER_PRESENT_LO), rd(mali + L2_PRESENT_LO));
 	a51gpu_clock(cmu);
 	if (steps < 5) {

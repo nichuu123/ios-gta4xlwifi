@@ -1,3 +1,4 @@
+extern void loader_log_line(const char *line);
 /*
  * The Galaxy A51's Wi-Fi: Samsung's WLBT core inside the Exynos 9611 (the "S620" Maxwell, dt scsc_wifibt@119c0000),
  * woken step by step like the GPU (hakios.a51gpu.c). Nothing here is touched unless boot-arg a51wifi=N asks; steps
@@ -820,6 +821,7 @@ wifi_step6(vm_offset_t mbox)
 		snprintf(wifi_dump + k, sizeof(wifi_dump) - k, "%s", scan_debug);
 	}
 	printf("%s", wifi_dump);
+	loader_log_line(wifi_dump);
 	wifi_said("step 6: scan %s: MLME-ADD-SCAN.cfm %s%x, %u scan reports, %u networks; other signals: %s",
 	    scan_done ? "done (MLME-SCAN-DONE.ind)" : "not done in 20 s", scan_cfm < 0 ? "none " : "result ",
 	    scan_cfm < 0 ? 0 : scan_cfm, scan_frames, scan_count, scan_ids[0] ? scan_ids : "none");
@@ -2092,6 +2094,7 @@ wifi_fault(vm_offset_t mbox, const char *reason)
 	}
 	dump_words("recovery-log-tail", wifi_log_tail, 64);
 	printf("%s", wifi_dump);
+	loader_log_line(wifi_dump);
 }
 
 /* The driver's thread from here on. */
@@ -2329,6 +2332,8 @@ wifi_step5(vm_offset_t mbox)
 			dump_words("log", (const uint32_t *)(mx + 0x5000 + 4 * from), now_w - from);
 		}
 		printf("%s", wifi_dump);
+		loader_log_line(wifi_dump);
+	loader_log_line(wifi_dump);
 		printf("a51wifi: step 5 detail: to-AP ring %u/%u slots %s; log stream now %u/%u (dump from word %u)\n",
 		    rd(mx + MX_TOAP_RIDX), rd(mx + MX_TOAP_WIDX), slots, rd(mx + 0x9000), now_w, from);
 		wifi_said("step 5: no MLME-ADD-VIF.cfm in 3 s; signals seen: %s; scoreboard host %02x %02x %02x %02x %02x %02x, firmware "
@@ -2460,6 +2465,8 @@ wifi_step4(vm_offset_t mbox, uint32_t heap_end)
 		uint32_t log_words = rd(mx + 0x9040);
 		dump_words("log", (const uint32_t *)(mx + 0x5000), log_words <= 256 ? log_words : 256);
 		printf("%s", wifi_dump);
+		loader_log_line(wifi_dump);
+	loader_log_line(wifi_dump);
 		printf("a51wifi: step 4 detail: panic record %s; to-AP slots %s; v4 filled by the firmware: compat %x SAP %x %x %x %x "
 		    "build %u patch %u; log stream indices %u/%u, its first words %x %x %x %x\n", panic, slots, rd(v4 + 8),
 		    *(volatile uint16_t *)(v4 + 12), *(volatile uint16_t *)(v4 + 14), *(volatile uint16_t *)(v4 + 16),
@@ -2788,6 +2795,9 @@ wifi_thread(__unused void *parameter, __unused wait_result_t result)
 		printf("a51wifi: %s\n", wifi_state);
 		if (wifi_dump[0]) {
 			printf("%s", wifi_dump);
+			loader_log_line(wifi_dump);
+		loader_log_line(wifi_dump);
+	loader_log_line(wifi_dump);
 		}
 	}
 }

@@ -482,3 +482,23 @@ The same log shows the input path still working while the codec was read: `hx831
 `backboardd[16] [TouchEvents] contact 1 presence: touching`, then `none`, and `hw.ncpu 7`.
 
 Audio is not playing: nothing yet drives the ABox (0x14A50000) or the codec's clocks and routes.
+
+## The A51's GPU and Wi-Fi drivers run, but say nothing yet (9 December 2026)
+
+Both are compiled in (`CONFIG_HAKIOS_A51GPU`, `CONFIG_HAKIOS_A51WIFI`) and each is called from `hakios_input_init()`.
+Two runs say where it stands:
+
+- `a51gpu=8 a51wifi=1` (ESP `a61f03c8…`): the tablet did **not** reach iOS; it came back to Lineage recovery.
+- `a51gpu=1 a51wifi=1` (ESP `793ba92a…`): iOS boots, and the log has one line from each driver:
+
+      a51gpu: entry: a51gpu=1 (parsed 1)
+      a51wifi: entry: a51wifi=1 (parsed 1)
+
+So the boot argument is parsed and the driver's own function is entered. What came after it did not appear, and the
+reason is in the drivers: their step lines go through `printf()`, which does not reach the loader's live log on this
+board (the platform layer's own `printf()` lines are missing too). They now go through the report helper that also
+writes the loader log, so the next run says what step 1 read.
+
+`a51gpu=8` is the run that powers the G3D domain on, asks the secure monitor to restore its protection settings, resets
+the GPU, starts its cores and runs a job. It did not come back to iOS, so the first step that must be isolated is step
+2 (the power domain), then 3 (the secure monitor), then 4 (the GPU's registers).
