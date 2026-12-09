@@ -586,3 +586,33 @@ without it booted the kernel and then panicked:
 
 The image for this tablet is therefore built as `ALONE=1 ./build.sh`, and the ESP from it. The four radio files are in
 it (`build.sh: fw/: 4 files`), so the driver's "missing" lines are gone.
+
+## The tablet's own S620 firmware loads and starts, then goes quiet (9 December 2026)
+
+The final image of the day (`a51gpu=3 a51wifi=8`, ESP `b574a4f5…`, built `ALONE=1`) booted iOS and ran `a51wifi=8`
+with the tablet's own four radio files. What the log shows, in order:
+
+    a51wifi: firmware mx140.bin: 1835952 bytes, magic smxf, header v1.0, API v0.2, header 420 bytes,
+             constant part 420, runtime 3504072, entry point 1a9; build "O|9548|2023-07-04 15:50:07 UTC|
+             leman_s620|S620_E9610_R3-1_Y23W27A"; header CRC ok, constant CRC ok, firmware CRC ok
+    a51wifi: step 2: the firmware into the core's memory, the mailboxes, power, reset release, start
+    a51wifi: started: WLBT_CTRL_NS 2804a0 -> 2c04a0, CTRL_S 1; waiting for CFG_REQ
+    a51wifi: CFG_REQ answered: TZPC SMC 0, CHIP_VERSION_ID a4800000 -> a4942824,
+             dbus window onto 8871c0000, 232 bytes of patch
+    a51wifi: after 10 ms: PMU STATUS 0 CTRL_NS 2804a0 DEBUG 0; mailbox INTSR0 0 INTSR1 0
+             ISSR0..3 2222000c 358000 bcdeedcb 0
+    a51wifi: step 3: no message from the firmware (to-AP ring indices 0/0, mailbox INTSR0 410000
+             ISSR0 11110011); its panic record at 24398c: 0 0 0 0 0 0 0 0
+
+So the firmware is this radio's own (`leman_s620`), its three CRCs pass, the core comes out of reset (the start bit
+cleared `WLBT_CTRL_NS` to `2c04a0`), and it asks for its configuration, which we answer (the secure monitor accepts the
+TZPC request and the core reads back `CHIP_VERSION_ID a4942824`). After that the boot ROM's start bit is clear again
+(`CTRL_NS` back to `2804a0`) and the firmware never sends `MM_START_IND`: the to-AP ring stays at 0/0 and its panic
+record is eight zeros. That is where Wi-Fi stands: hardware and firmware proven to load and start, no service yet.
+
+`en0` was not attached by the driver either:
+
+    a51wifi: EN0 HAS A LINK ALREADY: the radio is not Darwin's Wi-Fi
+
+`hakios_net_attach` returned false. The `net:` lines that would say which check failed go through `printf`, which does
+not reach this board's live log, so the reason is not yet known; they are the next thing to send through the log path.
