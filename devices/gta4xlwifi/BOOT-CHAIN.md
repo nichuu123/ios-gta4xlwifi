@@ -274,3 +274,21 @@ owns the display; the window server draws into the address the bootloader left s
   reliable check -- do it from a driver, or one 4 KB peek at a time.
 - A JB image and a data volume on the flash are still the S9's (`root_apfs=`, `var_hfs=`); this
   tablet boots the system image alone, from RAM, with `/private/var` in memory.
+
+## The home screen (9 December 2026)
+
+The tablet reached SpringBoard: the home screen was on the panel, with the status bar. The owner saw it.
+With the ESP `41272df0…` that has `loader_return_after=86400` and no `-v`, the run does not end at 149 s.
+
+What the owner found at the home screen, and what each one is:
+
+| What it does | Why |
+| --- | --- |
+| Battery shows red (low) | There is no fuel gauge driver. `hakios.battery.c` only reads a cache that the Qualcomm firmware fills (redwood's PM7325). This board's gauge is the SM5713 at I2C 0x49 (`refs/kernel-gta4xl/drivers/battery_v2/sm5713_fuelgauge.c`), and this SoC has no HSI2C driver yet. iOS gets no readings, so it draws the empty battery. |
+| Touch does nothing | There is no Himax HX83102E driver. The panel's touch controller is on SPI `0x13900000` CS0; `CONFIG_TOUCHSCREEN` is not set, so `/dev/hakios-touch` has no producer. |
+| Volume and power keys do nothing | The keys driver is built in (`CONFIG_HAKIOS_EXYNOS_KEYS=y`, GPA1 pins 5/6/7) but it only starts with `exynos_keys=1`, and the running command line did not have it. `build/esp.img` `f21cfc109…` adds it. |
+| Power press does not sleep or wake; a minute later the screen is black but lit | There is no backlight, panel-power or sleep/wake control. The display is still the loader's framebuffer: iOS blanks its own image and nothing turns the light off or brings the image back. |
+| Then a wall of text starting `== KERNEL LOG ==` | That is the loader, not iOS: `echo_kernel_log()` (`xnuloader/log.c`) prints the last run's kernel log on the console after the kernel has returned. So the kernel had ended; the log it printed is the one to read. |
+
+Next, in order: `exynos_keys=1` (built, needs flashing), the HX83102E touch driver on SPI, the SM5713
+gauge with the 9611 HSI2C bus, and panel/backlight control for sleep and wake.
