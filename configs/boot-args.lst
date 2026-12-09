@@ -248,6 +248,7 @@ epoch	k
 esslog	k
 extra_ram	kl
 exynos_keys	k
+hx83102	k
 fb_beam	k
 fb_beat	k
 fb_ca_hz	k

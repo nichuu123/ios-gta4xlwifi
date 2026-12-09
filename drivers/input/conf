@@ -19,6 +19,12 @@ driver EXYNOS_KEYS
 	help    the Galaxy S9's power, volume and Bixby keys, pins of the Exynos 9810's ALIVE GPIO block (exynos_keys=1).
 	help    Bixby is the home button
 
+driver HX83102
+	file    bsd/dev/hakios.hx83102.c
+	requires EXYNOS_SPI
+	help    the Galaxy Tab S6 Lite's touch screen: a Himax HX83102E on the Exynos 9611's SPI6 (USI_PERI_SPI0), reset on
+	help    gpg1-4 and IRQ on gpa0-0 (hx83102=1; hx83102_steps=N, 4 steps)
+
 driver S6SY761
 	file    bsd/dev/hakios.s6sy761.c
 	requires EXYNOS_HSI2C EXYNOS_ACPM

@@ -98,6 +98,14 @@
 #define EXYNOS_KEYS_BANK_B                      EXYNOS_KEYS_BANK_GPA1
 #define EXYNOS_KEYS_ALL_ON_BANK_A               1
 
+/*
+ * SPI6: USI_PERI_SPI0 (DT: spi_6 @ 0x13900000, FIFO 64, its USI mode word at usi@10011030; pins gpp2-0..3 in function 2
+ * at pinctrl@139B0000 + 0x040). The tablet's touch screen, a Himax HX83102E, is on it.
+ */
+#define EXYNOS_SPI6_PA                          0x13900000UL    /* DT: spi_6 */
+#define EXYNOS_USI_PERI_SPI0_MODE_PA            0x10011030UL    /* DT: usi_peri_spi_0 (2 = SPI) */
+#define EXYNOS_PINCTRL_TOP_PA                   0x139B0000UL    /* DT: pinctrl@139B0000 (gpp2 0x040, gpg1 0x0E0) */
+
 /* poweroff */
 #define EXYNOS_POWEROFF_PMU_PS_HOLD_CONTROL     0x330Cu          /* PMU + 0x330C, the offset the 9810 uses */
 

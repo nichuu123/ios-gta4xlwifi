@@ -235,6 +235,7 @@ EARLY_LOG	arg	early_log	CPU, memory and boot	k	loader_return.c	right after ml_pa
 ESSLOG	arg	esslog	CPU, memory and boot	k	loader_return.c	
 EXTRA_RAM	arg	extra_ram	Loader	kl	hakios_extra_ram.h,loader.c	
 EXYNOS_KEYS	arg	exynos_keys	Touch and buttons	k	hakios.exynos_keys.c	
+HX83102	arg	hx83102	Touch and buttons	k	hakios.hx83102.c	
 FB_BEAM	arg	fb_beam	GPU and display	k	MiniIOMobileFramebuffer.cpp	frames written to the panel's memory whenever their beat comes, as before
 FB_BEAT	arg	fb_beat	GPU and display	k	MiniIOMobileFramebuffer.cpp	
 FB_CA_HZ	arg	fb_ca_hz	GPU and display	k	MiniIOMobileFramebuffer.cpp	the refresh rate told to CoreAnimation (IOMFBDisplayRefresh) when it is not to be fb_hz's
