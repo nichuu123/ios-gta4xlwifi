@@ -493,6 +493,26 @@ uint64_t loader_ctx[CTX_COUNT];
 /* 0: the GIC is a GICv2, whose CPU interface is memory, not ICC_* registers (those are not there to read) */
 uint64_t loader_gic_sysregs = 1;
 int loader_save_ctx(void);
+
+/*
+ * PAN (ARMv8.1) and UAO (ARMv8.2) are not in every core: this tablet's Cortex-A53 and -A73 are ARMv8.0 and take an
+ * undefined-instruction exception on both. The return stubs need PAN off (UEFI memory is EL0-accessible), so they
+ * use these flags and skip the write where the core has no such register.
+ */
+uint8_t cpu_has_pan, cpu_has_uao;
+static void
+cpu_feature_init(void)
+{
+	uint64_t mmfr1 = READ_SYSREG(ID_AA64MMFR1_EL1), mmfr2 = READ_SYSREG(ID_AA64MMFR2_EL1);
+	uintptr_t lo = (uintptr_t)&cpu_has_pan & ~63UL, hi = (uintptr_t)&cpu_has_uao + 64;
+
+	cpu_has_pan = ((mmfr1 >> 20) & 0xf) != 0;
+	cpu_has_uao = (mmfr2 & 0xf) != 0;
+	for (uintptr_t p = lo; p < hi; p += 64) {
+		__asm__ volatile ("dc cvac, %0" : : "r" (p));
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
 void loader_return_stub(void);
 
 __asm__ (
@@ -551,8 +571,14 @@ __asm__ (
         /* PSTATE bits the kernel may have left set. PAN in particular is fatal:
          * UEFI maps its memory as EL0-accessible, so with PAN every data access
          * (including the exception handler's own stack push) faults. */
-        "  .inst 0xd500409f\n"          /* msr PAN, #0 */
-        "  .inst 0xd500407f\n"          /* msr UAO, #0 */
+        "  adrp x11, cpu_has_pan\n"
+"  ldrb w11, [x11, :lo12:cpu_has_pan]\n"
+"  cbz  w11, .+8\n"
+"  .inst 0xd500409f\n"          /* msr PAN, #0 */
+        "  adrp x11, cpu_has_uao\n"
+"  ldrb w11, [x11, :lo12:cpu_has_uao]\n"
+"  cbz  w11, .+8\n"
+"  .inst 0xd500407f\n"          /* msr UAO, #0 */
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
@@ -2598,6 +2624,7 @@ efi_main(efi_handle image, efi_system_table *st)
 	ST = st;
 	BS = st->bs;
 	IMAGE = image;
+	cpu_feature_init();
 
 	BS->set_watchdog_timer(0, 0, 0, NULL);
 	/*

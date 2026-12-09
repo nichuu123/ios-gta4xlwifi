@@ -154,3 +154,22 @@ kernel hands control back.
 
 Also found: `fastboot stage` of a 19 MB payload wedges the loader's USB stack (no answer after
 the transfer starts); keep the staged payloads smaller, or write the ESP from recovery.
+
+## The APFS root mounts; launchd is what is missing (9 December 2026)
+
+With `ramdisk=userland/root.apfs` and `rd=md0` the kernel mounted it:
+
+    BSD root: md0, major 1, minor 0
+    apfs: volume 0 "redwood" of container 0 (at 0 MB): 510 files, 66 directories, 340 blocks of 4096 used
+    bsd_init: calling mountroot_post_hook
+    panic: Process 1 exec of /sbin/launchd failed, errno 2
+
+So the chain works end to end up to `execve("/sbin/launchd")`, and `root.apfs` is only the
+4 MB test root "redwood", without launchd. The real root is `system.apfs` (2.64 GB), which is
+`md0`/the root in Scion's layout and must live on flash (`system_apfs=ufs_SYSTEM`) because it
+does not fit the 63 MiB payload. That needs a GPT partition named SYSTEM.
+
+Second fault fixed: the return stubs executed `msr PAN, #0` / `msr UAO, #0`, which do not exist
+on a Cortex-A53/A73 (ARMv8.0), so the return after a panic faulted again with
+`Undefined kernel instruction: pc=0xa1002004 instr=d500409f`. They now check
+ID_AA64MMFR1/2 first (`cpu_has_pan`, `cpu_has_uao`).
