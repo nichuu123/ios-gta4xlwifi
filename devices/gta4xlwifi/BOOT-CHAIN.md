@@ -960,3 +960,61 @@ Next: let iOS move it — `backlight=2` (`hakios.backlight.cpp`) takes the windo
 `linear-brightness` keys and passes them to the same setter; the image that adds it is `build/esp-bl.img`,
 `9e7de2b0…` (kernel `g1e463ae8`), not written yet. Then sleep and wake, which need the panel's power and the DSIM's
 suspend, and audio.
+
+## The UI was never started: `etc/rc` was `sleep 3600` (9 December 2026)
+
+The owner said it plainly: the glass has shown the loader's console in every boot of this port. The logs said the same,
+once they were read past the Wi-Fi lines. The small image in `build/` was last made with `ALONE=1 ./build.sh` and **no
+`RC=`**, so it took `rc.alone` — the S9's "no user space, wait here" script — instead of `rc.launchd`. The boot log
+showed it:
+
+```
+=== /redwood/etc/rc ===
+$ sleep 3600
+```
+
+So `init` ran its 38 checks and waited. There was no launchd, no window server and no SpringBoard: nothing could ever
+draw. Rebuilt as `ALONE=1 RC=rc.launchd ./build.sh` (`userland/root.apfs` `2a22baf6…`), payload and ESP `eb026b03…`
+(64 MiB, kernel `g83a966d2`, cmdline `… rd=md0 system_apfs=ufs_SYSTEM … decon=1 backlight=1 fbwidth=1200 fbheight=2000 …`),
+written from Lineage recovery and read back (hash equal), booted.
+
+Boot log `/tmp/log41.txt` (1,326,141 bytes):
+
+```
+=== /redwood/etc/rc ===
+$ exec /sbin/launchd.darwin
+libignition: 1:   program             : launchd.darwin
+com.apple.xpc.launchd: Darwin Bootstrapper Version 7.0.0 … root:libxpc_executables-2462.120.4~11
+com.apple.xpc.launchd: (user/501/com.apple.SpringBoard [7]) Successfully spawned SpringBoard[7] because system support
+com.apple.xpc.launchd: (user/501/com.apple.backboardd [16]) service state: running
+1970-01-01 05:30:42 backboardd[16:240] [Common] start window server...
+1970-01-01 05:30:42 backboardd[16] [Display] Main will unblank
+1970-01-01 05:30:42 backboardd[16] [Display] Set Blanked: NO
+1970-01-01 05:31:52 backboardd[16] [RenderOverlay] Presenting overlay: <BKDisplayRenderOverlaySpinny …>
+1970-01-01 05:31:42 backboardd[16] [UISensor] displayState: off; … (before the unblank)
+```
+
+So Darwin's own launchd, backboardd, the window server, SpringBoard, the Apple logo overlay and the spinner all run on
+this tablet now. **The glass still shows the same loader text.** backboardd believes the display is on: it unblanked it,
+set `Blanked: NO`, and presented overlays to a display it names `LCD`.
+
+### Why nothing is drawn: the window server's hooks do not match this cache
+
+`libhakios.dylib`'s hooks in the window server are hard-coded for one dyld shared cache. On the iPad 6th generation's
+16.5 cache they all mismatch, and the library says so:
+
+```
+hakios: -[CAWindowServer _detectDisplays]: found 0x188462264, not what was expected; left alone, and CoreAnimation may take the Metal road
+hakios: renderer: found 0x18a032473, expected 0x1882e2548; left alone
+hakios: render_update: found 0x18a202958, expected 0x18835770c; left alone
+hakios: window server hooks INCOMPLETE
+```
+
+1,147 further `hakios: … left alone` lines are the same story. Those numbers are `userland/src/inject.c`'s
+`CA_DETECT_DISPLAYS`, `VT_EAGL_SERVER` and its `replace_virtual()` expectations — offsets into a cache that is not this
+one. Without `my_renderer()` the window server has no renderer: it asks for Metal (there is no GPU driver here), does not
+fall back to the EAGL path the hooks would give it, and draws no frame. That is why the panel keeps the loader's picture
+even though every process that should draw is alive.
+
+Next: the offsets for the iPad 6th generation's 16.5 cache (`sysimage-ipad/20F66__iPad7,5`), then a boot to see the
+home screen. Brightness stays as it is (`backlight=1` publishes only; code `0x0BD6` = normal and bright at level 255).
