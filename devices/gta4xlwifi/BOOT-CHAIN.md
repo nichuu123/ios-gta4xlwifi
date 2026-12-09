@@ -311,6 +311,65 @@ Where each number comes from:
 | Protocol | write `F2 <cmd> <data>`, read `F3 <cmd> 00` then the bytes; a register read writes the address to command `0x00`, `0x0C=0`, then reads command `0x08` | Samsung's GPL driver, `himax_platform_SPI.c`, `himax_ic_HX83102.c` |
 
 The driver's four steps are in its log: 1 map and report the registers, 2 power the bus, reset the chip and read its ID
-and firmware versions, 3 one report as raw bytes, 4 watch the IRQ pin and post fingers to `/dev/hakios-touch`. The
-image with it is `build/esp.img` `1d0902ff…`, which also has `exynos_keys=1`; it is not flashed yet. The first run's
-log says whether the chip answers over SPI, and its raw report bytes say whether the layout above is this panel's.
+and firmware versions, 3 one report as raw bytes, 4 watch the IRQ pin and post fingers to `/dev/hakios-touch`.
+
+## The touch chip was silent because of the SPI clock's phase (9 December 2026)
+
+For the first time the drivers ran on the tablet. `build/esp.img` `1d0902ff…` was written to `userdata` from Lineage
+recovery, read back with the same SHA-256 and booted, and its log (`fastboot oem log` + `get_staged`, 226,131 bytes)
+says what the new code found:
+
+    exynos_keys: power: bank 0x40 pin 7, CON 0 (input), released
+    exynos_keys: volume-up: bank 0x40 pin 5, CON 0 (input), released
+    exynos_keys: volume-down: bank 0x40 pin 6, CON 0 (input), released
+    exynos_keys: watching every 10 ms: 3 keys
+    hx83102: gpp2 CON 00000000 PUD 11111111, gpg1 CON 00001101 (reset is pin 4), gpa0 CON 00000000 DAT 0000004d (irq is pin 0)
+    hx83102: CID major at 0xe802: ff
+    hx83102: firmware major at 0xe805: ff
+    hx83102: report (56 bytes): ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+    hx83102-spi: CH_CFG 00000000 MODE_CFG 1ff80000 SLAVE_SEL 00000001 INT_EN 00000000 STATUS 02000000 … 36 transfers, 0 errors
+    hx83102: a minute: 1 looks, 1 reports, 0 errors, IRQ high
+
+Read: the keys driver starts and looks at the right bank every 10 ms; the SPI block shifts all 36 transfers (0 errors)
+and the bus pins are in function 2 by then, so the controller clocks and selects; but every byte the chip sends back is
+`0xff`, the level of a line nothing drives, and its IRQ stays high. The chip was not answering.
+
+**The cause, and the fix:** Samsung's own driver sets the bus to SPI mode 3 (`spi->mode = SPI_MODE_3;`,
+`himax_platform_SPI.c`, `himax_spi_probe`) and its device tree says nothing about it, so the first port's mode 0 was a
+guess. Mode 0 samples on the rising edge; this chip drives its answer on the falling one, so every read came back
+`0xff`. `hakios.hx83102.c` now uses mode 3, logs the reset line's own level while it is held low and high, and logs
+the pins' registers after the setup (the `0x2222` in `gpp2` CON is the four bus pins in function 2).
+
+What the same log says about the rest of the run: `hw.ncpu` is still 1, the display is still the loader's framebuffer,
+and no key was pressed in that minute (0 presses on all three), so the keys are started but not yet shown to work.
+
+## The picture fits the panel pixel for pixel (9 December 2026)
+
+The first boot's window server said `initial screen size:{1125, 1875} scale:3`: iOS drew 1125 x 1875 and the
+framebuffer stretched it to the panel's 1200 x 2000, so every edge was soft and the picture did not sit on the panel's
+pixels. That is `fb_native`'s default (`iokit/Kernel/MiniIOMobileFramebuffer.cpp`, `chooseDisplaySize`): on a panel
+wider than 1125 pixels whose shape is not the iPhone's, it keeps the iPhone's 375 points wide and gives as many points
+tall as the panel's 3:5 shape makes — 375 x 625 points, 1125 x 1875 pixels, 6.7 % smaller than the panel in both
+directions.
+
+`fbwidth=1200 fbheight=2000` gives the size outright: 400 x 666 points at 3, 1200 x 2000 pixels, one pixel of the
+picture for one pixel of the panel and no scaling at all. `fbscale` stays 3, so text keeps its size in points. The
+status bar has no provider of its own at 1200 pixels wide, as at the panel's 1080; `userland/src/inject_sb.c` answers
+the fallback with the iPhone's 1125-pixel provider for any width that is not 1080 (it was 4 November's fix).
+
+## What sound needs (9 December 2026)
+
+No audio driver is built for this board, and the reason is the route, not the code size:
+
+- The tablet's audio is the Exynos 9610's **ABox** at `0x14A50000` (`reg`, `sysreg` `0x14810000`, `sram` `0x14B00000`,
+  its GIC at `0x14AF0000`, RDMAs at `0x14A51000` + `0x100 n`) — the same kind of block as the Galaxy S9's, which
+  `drivers/audio/abox/hakios.exynos_abox.c` drives in bypass mode (no DSP firmware: the AP programs RDMA0 itself).
+  A port needs the 9611's ABox CMU registers, which this SoC keeps behind **ACPM**, not in the AP's clock controller.
+- The codec is Realtek RT5665 with TAS2562 amplifiers, on an I2C bus the AP reaches through the **Speedy** controller
+  (`speedy@11a10000`, `i2c-speedy-address`), which is also behind ACPM (`acpm-ipc-channel = <2>`).
+- So the first piece of sound, and of the battery's SM5713 gauge at 0x49 on the same kind of bus, is **the ACPM
+  mailbox** (`drivers/soc/exynos/hakios.exynos_acpm.c` is the S9's M3 mailbox, not this one). Until ACPM answers, no
+  codec can be configured and no rail can be switched.
+
+The order for the next runs: the 3-mode touch fix and the 1200 x 2000 display (`build/esp.img` `15a15738…`), then the
+keys under a real press, then ACPM for the PMIC and the codec.

@@ -66,7 +66,12 @@ static struct hakios_exynos_spi bus = {
 	.pins_mask = 0xffffu, .pins_want = 0x2222u,     /* gpp2-0..3 in function 2 */
 	.pud_mask = 0xffffu, .pud_want = 0,
 	.fifo_bytes = 64,
-	.mode = 0,                                      /* CPOL 0, CPHA 0: the device tree sets neither */
+	/*
+	 * CPOL 1, CPHA 1. The device tree says nothing, but the chip's own driver sets it: himax_platform_SPI.c,
+	 * himax_spi_probe, `spi->mode = SPI_MODE_3`. At mode 0 every register read came back 0xff (the first boot's log,
+	 * 9 December): the chip drives its answer on the falling edge and the controller sampled the wrong one.
+	 */
+	.mode = 3,
 	.fb_delay = 0,
 	.div_ratio = 0xff,                              /* the divider as the firmware left it */
 };
@@ -200,8 +205,12 @@ chip_reset(void)
 	pin_function(gpg1, RST_PIN, 1);         /* output */
 	pin_write(gpg1, RST_PIN, false);
 	sleep_ms(20);
+	say("hx83102: reset low: gpg1 CON %08x DAT %08x (bit %u %s)\n", rd(gpg1, BANK_CON), rd(gpg1, BANK_DAT), RST_PIN,
+	    (rd(gpg1, BANK_DAT) >> RST_PIN) & 1 ? "high" : "low");
 	pin_write(gpg1, RST_PIN, true);
 	sleep_ms(50);
+	say("hx83102: reset high: gpg1 CON %08x DAT %08x (bit %u %s)\n", rd(gpg1, BANK_CON), rd(gpg1, BANK_DAT), RST_PIN,
+	    (rd(gpg1, BANK_DAT) >> RST_PIN) & 1 ? "high" : "low");
 }
 
 static void
@@ -310,6 +319,8 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
 	pin_function(gpa0, IRQ_PIN, 0);         /* input */
 	pin_pull(gpa0, IRQ_PIN, 3);             /* pulled up: the chip holds it low when it has data */
 	chip_reset();
+	say("hx83102: after setup gpp2 CON %08x PUD %08x (0x2222 is function 2 on pins 0..3), gpa0 CON %08x DAT %08x\n",
+	    rd(top, GPP2_OFF + BANK_CON), rd(top, GPP2_OFF + BANK_PUD), rd(gpa0, BANK_CON), rd(gpa0, BANK_DAT));
 	chip_versions();
 	if (steps < 3) {
 		goto out;
