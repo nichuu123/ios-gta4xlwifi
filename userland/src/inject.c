@@ -34,6 +34,11 @@
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/vm_region.h>
+/* (mach/mach_vm.h is a stub in the iOS SDK: the prototype is given here) */
+extern kern_return_t mach_vm_region_recurse(vm_map_t target_task, mach_vm_address_t *address,
+    mach_vm_size_t *size, natural_t *nesting_depth, vm_region_recurse_info_t info,
+    mach_msg_type_number_t *infoCnt);
 #include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -650,6 +655,96 @@ window_server_chooses_its_renderer(void)
 	}
 	orig_detect_displays = (void (*)(id, SEL))original;
 	method_setImplementation(method, (IMP)my_detect_displays);
+}
+
+/*
+ * Boot-arg wsvt=1: find the window server's display object and print the virtual table of the
+ * C++ object behind it, so the hook addresses are read from a boot instead of guessed from
+ * another build's cache. Only reads: a candidate pointer is dereferenced only after
+ * mach_vm_region says the page is readable, so a wrong guess costs a line, not the process.
+ */
+static int
+readable_range(uintptr_t a, size_t n)
+{
+	mach_vm_address_t addr = a;
+	mach_vm_size_t size = 0;
+	natural_t depth = 0;
+	vm_region_submap_info_data_64_t info;
+	mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+
+	if (a == 0 || n == 0) {
+		return 0;
+	}
+	if (mach_vm_region_recurse(mach_task_self(), &addr, &size, &depth,
+	    (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) {
+		return 0;
+	}
+	return addr <= a && a + n <= addr + size && (info.protection & VM_PROT_READ) != 0;
+}
+
+static void
+describe_display(id display, unsigned index)
+{
+	unsigned k, seen = 0;
+
+	if (display == nil) {
+		return;
+	}
+	say("hakios: wsvt: display %u is %s, object %p\n", index, object_getClassName(display), (void *)display);
+	if (!readable_range((uintptr_t)display, 0x200)) {
+		return;
+	}
+	for (k = 0; k < 0x200 / sizeof(uintptr_t) && seen < 6; k++) {
+		uintptr_t word = ((uintptr_t *)display)[k];
+		uintptr_t vptr;
+
+		/* a pointer to another object: its first word is the virtual table */
+		if (word < 0x1000 || !readable_range(word, 8)) {
+			continue;
+		}
+		vptr = *(uintptr_t *)word;
+		if (!readable_range(vptr, 8)) {
+			continue;
+		}
+		/* the table's entries are in the shared cache: 0x180000000 .. 0x226e20000, plus the slide */
+		if (vptr < 0x180000000UL + slide || vptr > 0x226e20000UL + slide) {
+			continue;
+		}
+		say("hakios: wsvt:   [+%#x] -> %p, its word 0 = vtable %#lx\n", k * 8, (void *)word,
+		    (unsigned long)(vptr - slide));
+		seen++;
+	}
+}
+
+static void
+watch_window_server_vptrs(void)
+{
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		Class server_class = objc_getClass("CAWindowServer");
+		id server, displays;
+		unsigned long count = 0, i;
+
+		if (server_class == Nil) {
+			say("hakios: wsvt: no CAWindowServer in this process\n");
+			return;
+		}
+		server = ((id (*)(id, SEL))objc_msgSend)((id)server_class, sel_registerName("serverIfRunning"));
+		if (server == nil) {
+			say("hakios: wsvt: no window server running yet\n");
+			return;
+		}
+		displays = ((id (*)(id, SEL))objc_msgSend)(server, sel_registerName("displays"));
+		if (displays != nil) {
+			count = ((unsigned long (*)(id, SEL))objc_msgSend)(displays, sel_registerName("count"));
+		}
+		say("hakios: wsvt: window server %s, %lu displays\n", object_getClassName(server), count);
+		for (i = 0; i < count && i < 4; i++) {
+			id display = ((id (*)(id, SEL, unsigned long))objc_msgSend)(displays,
+			    sel_registerName("objectAtIndex:"), i);
+
+			describe_display(display, (unsigned)i);
+		}
+	});
 }
 
 static void
@@ -2003,6 +2098,9 @@ hakios_init(void)
 		}
 		opengl_es();
 		window_server_fixes();
+		if (scion_boot_arg_is_in(arguments, "wsvt", "1")) {
+			watch_window_server_vptrs();
+		}
 		/*
 		 * brightness_fixes() is not used for now: with it backboardd no longer took our touch
 		 * screen service for its own ("still waiting for a main screen digitizer"), whether the
