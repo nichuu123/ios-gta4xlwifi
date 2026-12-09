@@ -292,3 +292,25 @@ What the owner found at the home screen, and what each one is:
 
 Next, in order: `exynos_keys=1` (built, needs flashing), the HX83102E touch driver on SPI, the SM5713
 gauge with the 9611 HSI2C bus, and panel/backlight control for sleep and wake.
+
+## The touch screen (9 December 2026)
+
+`drivers/input/touch/hakios.hx83102.c` is the port of the panel's touch controller, a Himax HX83102E. It is built
+into the kernel and stays off until `hx83102=1`, so it cannot change a boot that does not ask for it.
+
+Where each number comes from:
+
+| What | Value | Source |
+| --- | --- | --- |
+| SPI master | `0x13900000`, FIFO 64, mode 0 | the tablet's DT: `spi_6`, `USI_PERI_SPI0` |
+| USI mode word | `0x10011030` (2 = SPI) | the tablet's DT: `usi_peri_spi_0` |
+| Bus pins | `gpp2-0..3` function 2, at `0x139B0000` + `0x040` | the tablet's DT: `spi6_bus` |
+| Reset | `gpg1-4`, at `0x139B0000` + `0x0E0` | the tablet's DT: `himax,rst-gpio` |
+| IRQ | `gpa0-0`, at `0x11850000` + `0x020` | the tablet's DT: `himax,irq-gpio` |
+| Report layout | 4 bytes a finger (x, y, high byte first), the finger count four bytes from the end | Samsung's GPL driver, `himax_parse_report_points` |
+| Protocol | write `F2 <cmd> <data>`, read `F3 <cmd> 00` then the bytes; a register read writes the address to command `0x00`, `0x0C=0`, then reads command `0x08` | Samsung's GPL driver, `himax_platform_SPI.c`, `himax_ic_HX83102.c` |
+
+The driver's four steps are in its log: 1 map and report the registers, 2 power the bus, reset the chip and read its ID
+and firmware versions, 3 one report as raw bytes, 4 watch the IRQ pin and post fingers to `/dev/hakios-touch`. The
+image with it is `build/esp.img` `1d0902ff…`, which also has `exynos_keys=1`; it is not flashed yet. The first run's
+log says whether the chip answers over SPI, and its raw report bytes say whether the layout above is this panel's.
