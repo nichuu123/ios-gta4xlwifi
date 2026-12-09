@@ -1,4 +1,6 @@
 extern void loader_log_line(const char *line);
+#include <stdarg.h>
+
 /*
  * The Galaxy A51's Wi-Fi: Samsung's WLBT core inside the Exynos 9611 (the "S620" Maxwell, dt scsc_wifibt@119c0000),
  * woken step by step like the GPU (hakios.a51gpu.c). Nothing here is touched unless boot-arg a51wifi=N asks; steps
@@ -83,6 +85,24 @@ extern void loader_log_line(const char *line);
 #include <sys/random.h>
 #include <sys/systm.h>
 #include <vm/vm_kern.h>
+
+/* Whole lines go to the loader's live log as well as printf's ring: printf alone does not reach it on this board. */
+static int wifi_report(const char *format, ...) __printflike(1, 2);
+static int
+wifi_report(const char *format, ...)
+{
+	char line[600];
+	va_list ap;
+	int n;
+
+	va_start(ap, format);
+	n = vsnprintf(line, sizeof(line), format, ap);
+	va_end(ap);
+	printf("%s", line);
+	loader_log_line(line);
+	return n;
+}
+
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern uint64_t kvtophys(vm_offset_t va);
@@ -184,7 +204,7 @@ wifi_said(const char *format, ...)
 	va_start(ap, format);
 	vsnprintf(wifi_state, sizeof(wifi_state), format, ap);
 	va_end(ap);
-	printf("a51wifi: %s\n", wifi_state);
+	wifi_report("a51wifi: %s\n", wifi_state);
 }
 
 static uint32_t
@@ -790,7 +810,7 @@ wifi_step6(vm_offset_t mbox)
 	}
 	data[list + 1] = (uint8_t)(n - list - 2);
 
-	printf("a51wifi: step 6: MLME-ADD-SCAN.req, passive, %u channels (headroom %u, tailroom %u)\n",
+	wifi_report("a51wifi: step 6: MLME-ADD-SCAN.req, passive, %u channels (headroom %u, tailroom %u)\n",
 	    (n - list - 7) / 3, hip_headroom, hip_tailroom);
 	hip_send(mbox, 1, req, sizeof(req), data, n);
 
@@ -1232,7 +1252,7 @@ wifi_step7(vm_offset_t mbox)
 	n += ssid_length;
 	memcpy(data + n, rsn, sizeof(rsn));
 	n += sizeof(rsn);
-	printf("a51wifi: step 7: MLME-CONNECT.req to %02x:%02x:%02x:%02x:%02x:%02x at %u MHz (%d dBm)\n", link.bssid[0],
+	wifi_report("a51wifi: step 7: MLME-CONNECT.req to %02x:%02x:%02x:%02x:%02x:%02x at %u MHz (%d dBm)\n", link.bssid[0],
 	    link.bssid[1], link.bssid[2], link.bssid[3], link.bssid[4], link.bssid[5], scan_seen[best].mhz,
 	    scan_seen[best].rssi);
 	link.connect_cfm = link.connect_ind = -1;
@@ -1264,7 +1284,7 @@ wifi_step7(vm_offset_t mbox)
 			link_send(res, sizeof(res), NULL, 0);
 			link.connected = true;
 			done_at = ms;
-			printf("a51wifi: step 7: keys set, MLME-CONNECT-RES sent\n");
+			wifi_report("a51wifi: step 7: keys set, MLME-CONNECT-RES sent\n");
 		}
 		if (link.wpa_result < 0 || link.disconnected || (link.connect_cfm > 0) || (link.connect_ind > 0)) {
 			break;
@@ -1329,7 +1349,7 @@ svc_event(const char *format, ...)
 	va_start(ap, format);
 	vsnprintf(line, sizeof(line), format, ap);
 	va_end(ap);
-	printf("a51wifi: %s\n", line);
+	wifi_report("a51wifi: %s\n", line);
 	hakios_tl("tl: wifi at %llus %s\n", now_ms() / 1000, line);
 	size_t n = strlen(svc_events);
 	if (n + strlen(line) + 4 < sizeof(svc_events)) {
@@ -1795,7 +1815,7 @@ svc_join_one(const struct hakios_sta_join *what, uint8_t *tried)
 		bool ccmp = rsn_has(ap, ap_length, &at, 4), psk_akm = rsn_has(ap, ap_length, &at, 2);
 		uint16_t caps = at + 2 <= ap_length ? (uint16_t)(ap[at] | ap[at + 1] << 8) : 0;
 		if (!ccmp || !psk_akm || link.cipher_group[3] != 4 || (caps & 0x40)) {
-			printf("a51wifi: join: the network wants what is not handled (CCMP %d, PSK %d, group cipher %u, MFP required %d)\n",
+			wifi_report("a51wifi: join: the network wants what is not handled (CCMP %d, PSK %d, group cipher %u, MFP required %d)\n",
 			    ccmp, psk_akm, link.cipher_group[3], (caps & 0x40) != 0);
 			svc.last_error = ENOTSUP;
 			return ENOTSUP;
@@ -1925,7 +1945,7 @@ svc_attach_interface(void)
 {
 	memcpy(svc_link.address, station_address, 6);
 	if (!hakios_net_attach(&svc_link)) {
-		printf("a51wifi: EN0 HAS A LINK ALREADY: the radio is not Darwin's Wi-Fi\n");
+		wifi_report("a51wifi: EN0 HAS A LINK ALREADY: the radio is not Darwin's Wi-Fi\n");
 	}
 }
 
@@ -2213,14 +2233,14 @@ svc_run(vm_offset_t mbox)
 			    *(volatile uint8_t *)(sb+3), *(volatile uint8_t *)(sb+4), *(volatile uint8_t *)(sb+5),
 			    *(volatile uint8_t *)(sb+64), *(volatile uint8_t *)(sb+65), *(volatile uint8_t *)(sb+66),
 			    *(volatile uint8_t *)(sb+67), *(volatile uint8_t *)(sb+68), *(volatile uint8_t *)(sb+69));
-			printf("a51wifi: service: panic record %x %x %x %x; queues host %02x %02x %02x %02x %02x %02x, firmware %02x %02x %02x "
+			wifi_report("a51wifi: service: panic record %x %x %x %x; queues host %02x %02x %02x %02x %02x %02x, firmware %02x %02x %02x "
 			    "%02x %02x %02x; blocks busy: control %u, data %u; events: %s\n", pw[0], pw[1], pw[2], pw[3],
 			    *(volatile uint8_t *)(sb + 0), *(volatile uint8_t *)(sb + 1), *(volatile uint8_t *)(sb + 2),
 			    *(volatile uint8_t *)(sb + 3), *(volatile uint8_t *)(sb + 4), *(volatile uint8_t *)(sb + 5),
 			    *(volatile uint8_t *)(sb + 64), *(volatile uint8_t *)(sb + 65), *(volatile uint8_t *)(sb + 66),
 			    *(volatile uint8_t *)(sb + 67), *(volatile uint8_t *)(sb + 68), *(volatile uint8_t *)(sb + 69), busy_ctl, busy_dat,
 			    svc_events[0] ? svc_events : "none");
-			printf("a51wifi: service: phase %d; sent %llu frames (%llu bytes, %llu dropped; waited %u times: %u without a block, "
+			wifi_report("a51wifi: service: phase %d; sent %llu frames (%llu bytes, %llu dropped; waited %u times: %u without a block, "
 			    "%u a full queue; data blocks busy now %u, at most %u), received %llu (%llu bytes, %llu A-MSDU subframes, %llu "
 			    "dropped); other signals: %s\n", svc.phase, svc.sent, svc.sent_bytes, svc.dropped_out, svc.waited, svc.no_block,
 			    svc.queue_full, svc.dat_busy, svc.dat_busy_most, svc.received, svc.received_bytes, svc.amsdu, svc.dropped_in,
@@ -2253,7 +2273,7 @@ wifi_step5(vm_offset_t mbox)
 	uint32_t log_r = rd(mx + 0x9000), log_w = rd(mx + 0x9040);
 	w32(mx + 0x9000, log_w);
 	cache_out(mx + 0x9000, 128);
-	printf("a51wifi: step 5: MLME-ADD-VIF.req over HIP4 (log stream was %u/%u, caught up)\n", log_r, log_w);
+	wifi_report("a51wifi: step 5: MLME-ADD-VIF.req over HIP4 (log stream was %u/%u, caught up)\n", log_r, log_w);
 	bzero(req, sizeof(req));
 	req[0] = MLME_ADD_VIF_REQ & 0xff;
 	req[1] = MLME_ADD_VIF_REQ >> 8;
@@ -2283,7 +2303,7 @@ wifi_step5(vm_offset_t mbox)
 			uint16_t id = sig[0] | sig[1] << 8;
 			size_t n = strlen(seen);
 			snprintf(seen + n, sizeof(seen) - n, "%04x ", id);
-			printf("a51wifi: to host: signal %04x (receiver %04x, sender %04x), %02x %02x %02x %02x %02x %02x %02x %02x\n", id,
+			wifi_report("a51wifi: to host: signal %04x (receiver %04x, sender %04x), %02x %02x %02x %02x %02x %02x %02x %02x\n", id,
 			    sig[2] | sig[3] << 8, sig[4] | sig[5] << 8, sig[10], sig[11], sig[12], sig[13], sig[14], sig[15], sig[16],
 			    sig[17]);
 			if (id == MLME_ADD_VIF_CFM) {
@@ -2334,7 +2354,7 @@ wifi_step5(vm_offset_t mbox)
 		printf("%s", wifi_dump);
 		loader_log_line(wifi_dump);
 	loader_log_line(wifi_dump);
-		printf("a51wifi: step 5 detail: to-AP ring %u/%u slots %s; log stream now %u/%u (dump from word %u)\n",
+		wifi_report("a51wifi: step 5 detail: to-AP ring %u/%u slots %s; log stream now %u/%u (dump from word %u)\n",
 		    rd(mx + MX_TOAP_RIDX), rd(mx + MX_TOAP_WIDX), slots, rd(mx + 0x9000), now_w, from);
 		wifi_said("step 5: no MLME-ADD-VIF.cfm in 3 s; signals seen: %s; scoreboard host %02x %02x %02x %02x %02x %02x, firmware "
 		    "%02x %02x %02x %02x %02x %02x; mailbox ISSR0 %x INTSR0 %x", seen[0] ? seen : "none",
@@ -2360,7 +2380,7 @@ wifi_step4(vm_offset_t mbox, uint32_t heap_end)
 	uint64_t mib_len[2] = { 0, 0 };
 	uint32_t mib_size = 0;
 
-	printf("a51wifi: step 4: the WLAN service's HIP4 region at %x (%u bytes), SM_MSG_START_REQ\n", hip_ref, HIP_TOTAL);
+	wifi_report("a51wifi: step 4: the WLAN service's HIP4 region at %x (%u bytes), SM_MSG_START_REQ\n", hip_ref, HIP_TOTAL);
 	if (hip_ref + HIP_TOTAL > (8u << 20)) {
 		wifi_said("step 4: the HIP4 region would end past the first 8 MB (%x): stopping", hip_ref + HIP_TOTAL);
 		return false;
@@ -2377,7 +2397,7 @@ wifi_step4(vm_offset_t mbox, uint32_t heap_end)
 			mib_size += part[i];
 		}
 	}
-	printf("a51wifi: MIB: %u + %u bytes of the two .hcf files (of %llu and %llu)\n", part[0], part[1], mib_len[0], mib_len[1]);
+	wifi_report("a51wifi: MIB: %u + %u bytes of the two .hcf files (of %llu and %llu)\n", part[0], part[1], mib_len[0], mib_len[1]);
 
 	/* config v5 (B) and v4 (A), then init pointing at both */
 	vm_offset_t v5 = h + HIP_V5, v4 = h + HIP_V4;
@@ -2467,7 +2487,7 @@ wifi_step4(vm_offset_t mbox, uint32_t heap_end)
 		printf("%s", wifi_dump);
 		loader_log_line(wifi_dump);
 	loader_log_line(wifi_dump);
-		printf("a51wifi: step 4 detail: panic record %s; to-AP slots %s; v4 filled by the firmware: compat %x SAP %x %x %x %x "
+		wifi_report("a51wifi: step 4 detail: panic record %s; to-AP slots %s; v4 filled by the firmware: compat %x SAP %x %x %x %x "
 		    "build %u patch %u; log stream indices %u/%u, its first words %x %x %x %x\n", panic, slots, rd(v4 + 8),
 		    *(volatile uint16_t *)(v4 + 12), *(volatile uint16_t *)(v4 + 14), *(volatile uint16_t *)(v4 + 16),
 		    *(volatile uint16_t *)(v4 + 18), rd(v4 + 20), rd(v4 + 24), rd(mx + 0x9000), rd(mx + 0x9040), rd(mx + 0x5000),
@@ -2503,7 +2523,7 @@ wifi_step2(const uint8_t *fw, uint64_t size)
 	uint64_t patch_size = 0;
 	const uint8_t *patch = hakios_image_file("fw", "wlbt_ka_patch.bin", &patch_size, NULL);
 
-	printf("a51wifi: step 2: the firmware into the core's memory, the mailboxes, power, reset release, start\n");
+	wifi_report("a51wifi: step 2: the firmware into the core's memory, the mailboxes, power, reset release, start\n");
 	if (patch == NULL || patch_size == 0 || (patch_size & 3) || patch_size > 0x200) {
 		wifi_said("step 2: fw/wlbt_ka_patch.bin missing or not whole words (%llu bytes): stopping", patch_size);
 		return;
@@ -2547,7 +2567,7 @@ wifi_step2(const uint8_t *fw, uint64_t size)
 	wr(pmu + WLBT_CTRL_NS, rd(pmu + WLBT_CTRL_NS) | MASK_PWR_REQ);         /* power */
 	wr(pmu + WLBT_CTRL_NS, rd(pmu + WLBT_CTRL_NS) & ~WLBT_RESET_SET);      /* out of reset */
 	wr(pmu + WLBT_CTRL_S, rd(pmu + WLBT_CTRL_S) | WLBT_START);             /* start */
-	printf("a51wifi: started: WLBT_CTRL_NS %x -> %x, CTRL_S %x; waiting for CFG_REQ\n", ns_before, rd(pmu + WLBT_CTRL_NS),
+	wifi_report("a51wifi: started: WLBT_CTRL_NS %x -> %x, CTRL_S %x; waiting for CFG_REQ\n", ns_before, rd(pmu + WLBT_CTRL_NS),
 	    rd(pmu + WLBT_CTRL_S));
 
 	for (int ms = 0; ms < 1000 && !cfg_req_seen; ms += 10) {
@@ -2600,7 +2620,7 @@ wifi_step2(const uint8_t *fw, uint64_t size)
 	delay(100);
 	wr(pmu + WLBT_CTRL_NS, rd(pmu + WLBT_CTRL_NS) & ~MASK_PWR_REQ);
 	gic_v3_spi_detach(IRQ_CFG_REQ);
-	printf("a51wifi: CFG_REQ answered: TZPC SMC %lld, CHIP_VERSION_ID %x -> %x, dbus window onto %llx, %llu bytes of patch\n",
+	wifi_report("a51wifi: CFG_REQ answered: TZPC SMC %lld, CHIP_VERSION_ID %x -> %x, dbus window onto %llx, %llu bytes of patch\n",
 	    tzpc, id, rd(remap + 0x10), wlbt_memory_pa, patch_size);
 
 	/* two seconds of watching: what the core does with no configuration to read */
@@ -2608,7 +2628,7 @@ wifi_step2(const uint8_t *fw, uint64_t size)
 	for (int i = 0; i < 3; i++) {
 		IOSleep(i ? 1000 : 10);
 		st[i] = rd(pmu + CENTRAL_SEQ_WLBT_STATUS);
-		printf("a51wifi: after %d ms: PMU STATUS %x CTRL_NS %x DEBUG %x; mailbox INTSR0 %x INTSR1 %x ISSR0..3 %x %x %x %x\n",
+		wifi_report("a51wifi: after %d ms: PMU STATUS %x CTRL_NS %x DEBUG %x; mailbox INTSR0 %x INTSR1 %x ISSR0..3 %x %x %x %x\n",
 		    i ? i * 1000 : 10, st[i], rd(pmu + WLBT_CTRL_NS), rd(pmu + WLBT_DEBUG), rd(mbox + MBOX_INTSR0),
 		    rd(mbox + MBOX_INTSR1), rd(mbox + MBOX_ISSR(0)), rd(mbox + MBOX_ISSR(1)), rd(mbox + MBOX_ISSR(2)),
 		    rd(mbox + MBOX_ISSR(3)));
@@ -2667,7 +2687,7 @@ wifi_step2(const uint8_t *fw, uint64_t size)
 			strlcpy(started, wifi_state, sizeof(started));
 			IOSleep(100);
 			wifi_step5(mbox);
-			printf("a51wifi: (step 4 was: %s)\n", started);
+			wifi_report("a51wifi: (step 4 was: %s)\n", started);
 			if (wifi_steps >= 8 && vif_added) {
 				svc_run(mbox); /* returns only after quiescing for firmware recovery */
 				return;
@@ -2678,14 +2698,14 @@ wifi_step2(const uint8_t *fw, uint64_t size)
 				strlcpy(added, wifi_state, sizeof(added));
 				IOSleep(100);
 				wifi_step6(mbox);
-				printf("a51wifi: (step 5 was: %s)\n", added);
+				wifi_report("a51wifi: (step 5 was: %s)\n", added);
 				if (wifi_steps >= 7 && scan_count > 0) {
 					char scanned[256];
 
 					strlcpy(scanned, wifi_state, sizeof(scanned));
 					IOSleep(100);
 					wifi_step7(mbox);
-					printf("a51wifi: (step 6 was: %s)\n", scanned);
+					wifi_report("a51wifi: (step 6 was: %s)\n", scanned);
 				}
 			}
 		}
@@ -2756,7 +2776,7 @@ wifi_thread(__unused void *parameter, __unused wait_result_t result)
 		bool const_ok = const_length >= hdr_length && const_length <= size &&
 		    ether_crc(fw + hdr_length, const_length - hdr_length) == le32(fw + 32);
 		bool fw_ok = hdr_length <= size && ether_crc(fw + hdr_length, (uint32_t)size - hdr_length) == le32(fw + 24);
-		printf("a51wifi: firmware %s: %llu bytes, magic %s, header v%u.%u, API v%u.%u, header %u bytes, constant part %u, "
+		wifi_report("a51wifi: firmware %s: %llu bytes, magic %s, header v%u.%u, API v%u.%u, header %u bytes, constant part %u, "
 		    "runtime %u, entry point %x; build \"%s\"; header CRC %s, constant CRC %s, firmware CRC %s\n", FW_NAME, size,
 		    magic ? "smxf" : "WRONG",
 		    fw[14] | fw[15] << 8, fw[12] | fw[13] << 8, fw[22] | fw[23] << 8, fw[20] | fw[21] << 8, hdr_length, const_length,
@@ -2792,7 +2812,7 @@ wifi_thread(__unused void *parameter, __unused wait_result_t result)
 	}
 	for (int i = 0; i < 10; i++) {          /* said again, for the log that keeps only the end */
 		IOSleep(30000);
-		printf("a51wifi: %s\n", wifi_state);
+		wifi_report("a51wifi: %s\n", wifi_state);
 		if (wifi_dump[0]) {
 			printf("%s", wifi_dump);
 			loader_log_line(wifi_dump);
@@ -2823,18 +2843,18 @@ a51wifi_init(void)
 	if (!PE_parse_boot_argn("a51wifi", &wifi_steps, sizeof(wifi_steps)) || wifi_steps == 0) {
 		return;                         /* nothing is touched unless a boot-argument asks */
 	}
-	printf("a51wifi: step 1: the PMU's WLBT registers and the AP-WLBT mailbox, read\n");
+	wifi_report("a51wifi: step 1: the PMU's WLBT registers and the AP-WLBT mailbox, read\n");
 	pmu = ml_io_map(PMU_PHYS, 0x1000);
 	mbox = ml_io_map(MBOX_PHYS, 0x1000);
 	if (!pmu || !mbox) {
-		printf("a51wifi: cannot map the PMU or the mailbox\n");
+		wifi_report("a51wifi: cannot map the PMU or the mailbox\n");
 		return;
 	}
 	uint32_t status = rd(pmu + CENTRAL_SEQ_WLBT_STATUS);
-	printf("a51wifi: PMU: WLBT_CTRL_NS %x, WLBT_CTRL_S %x, WLBT_STAT %x, WLBT_DEBUG %x, CENTRAL_SEQ_WLBT_CONFIGURATION %x, "
+	wifi_report("a51wifi: PMU: WLBT_CTRL_NS %x, WLBT_CTRL_S %x, WLBT_STAT %x, WLBT_DEBUG %x, CENTRAL_SEQ_WLBT_CONFIGURATION %x, "
 	    "STATUS %x (sequencer state %x)\n", rd(pmu + WLBT_CTRL_NS), rd(pmu + WLBT_CTRL_S), rd(pmu + WLBT_STAT),
 	    rd(pmu + WLBT_DEBUG), rd(pmu + CENTRAL_SEQ_WLBT_CONFIGURATION), status, (status >> 16) & 0xff);
-	printf("a51wifi: mailbox: INTMR0 %x, INTSR0 %x, ISSR0..7 %x %x %x %x %x %x %x %x\n", rd(mbox + MBOX_INTMR0),
+	wifi_report("a51wifi: mailbox: INTMR0 %x, INTSR0 %x, ISSR0..7 %x %x %x %x %x %x %x %x\n", rd(mbox + MBOX_INTMR0),
 	    rd(mbox + MBOX_INTSR0), rd(mbox + MBOX_ISSR(0)), rd(mbox + MBOX_ISSR(1)), rd(mbox + MBOX_ISSR(2)),
 	    rd(mbox + MBOX_ISSR(3)), rd(mbox + MBOX_ISSR(4)), rd(mbox + MBOX_ISSR(5)), rd(mbox + MBOX_ISSR(6)),
 	    rd(mbox + MBOX_ISSR(7)));
