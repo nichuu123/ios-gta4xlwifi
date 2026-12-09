@@ -559,3 +559,18 @@ firmware the radio's sequencer stays at state 0, which is exactly what step 1 re
 
 So Wi-Fi cannot be finished here: it needs `mx140.bin` and `wlbt_ka_patch.bin` from an A51 (or another S620 device)
 Android `/vendor/etc/wifi`, put in `userland/fw/`. Nothing in the code can replace them.
+
+## What the final image needs in `userland/fw` (9 December 2026)
+
+The A51's SCSC driver loads four files from the small image's `fw/` (`hakios_image_file("fw", ...)`, which reads an APFS
+volume, so the files must be inside the image, not only on the computer). `userland/build.sh` now copies them from
+`../fw-wifi-a51` or straight from `userland/fw`, and the driver names the ones that are missing in the loader log:
+
+    a51wifi: fw/mx140.bin missing (it is the firmware of this S620 radio): copy it into userland/fw
+    a51wifi: fw/mx140_wlan.hcf missing (it is the WLAN configuration of this S620 radio): ...
+    a51wifi: fw/mx140_wlan_sw.hcf missing (it is the software configuration of this S620 radio): ...
+    a51wifi: fw/wlbt_ka_patch.bin missing (it is the keep-alive patch of this S620 radio): ...
+    a51wifi: 4 of the 4 files the firmware needs are missing: the sequencer will stay at 0
+
+All four come from an S620 device's Android `/vendor/etc/wifi` (the A51's, for example). They are the vendor's and never
+go into this repository.

@@ -2884,6 +2884,35 @@ hakios_a51wifi_init(void)
 	if (!got || steps == 0) {
 		return;
 	}
+	{
+		/* The radio runs Samsung's own firmware, which only an Android /vendor/etc/wifi has. Say plainly which of the
+		 * four files the small image is missing, because otherwise the radio's sequencer stays at 0 with no reason
+		 * given anywhere. */
+		static const struct {
+			const char *name;
+			const char *what;
+		} need[] = {
+			{ "mx140.bin", "the firmware" },
+			{ "mx140_wlan.hcf", "the WLAN configuration" },
+			{ "mx140_wlan_sw.hcf", "the software configuration" },
+			{ "wlbt_ka_patch.bin", "the keep-alive patch" },
+		};
+		int missing = 0;
+
+		for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
+			uint64_t length = 0;
+
+			if (hakios_image_file("fw", need[i].name, &length, NULL) == NULL || length == 0) {
+				wifi_report("a51wifi: fw/%s missing (it is %s of this S620 radio): copy it into userland/fw\n",
+				    need[i].name, need[i].what);
+				missing++;
+			}
+		}
+		if (missing) {
+			wifi_report("a51wifi: %d of the 4 files the firmware needs are missing: the sequencer will stay at 0\n",
+			    missing);
+		}
+	}
 	a51wifi_init();
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, a51wifi_init);

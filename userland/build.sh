@@ -976,6 +976,22 @@ if [ -d ../fw-gpu ]; then
 	mkdir -p root/fw
 	cp ../fw-gpu/* root/fw/
 fi
+# ... and the SLSI S620 radio's own four files, which this tablet and the A51 share (its Android config names the platform
+# "leman_s620_univ" and kept them in /vendor/etc/wifi): the firmware, its two .hcf configurations and the keep-alive patch
+# (drivers/wifi/a51/hakios.a51wifi.c reads them from fw/). The vendor's: never in the repository
+if [ -d ../fw-wifi-a51 ]; then
+	mkdir -p root/fw
+	for f in mx140.bin mx140_wlan.hcf mx140_wlan_sw.hcf wlbt_ka_patch.bin; do
+		[ -f ../fw-wifi-a51/$f ] && install -m 0644 ../fw-wifi-a51/$f root/fw/
+	done
+fi
+# ... or from userland/fw itself, for the four files above dropped straight in there
+if [ -d fw ]; then
+	mkdir -p root/fw
+	for f in fw/*; do
+		[ -f "$f" ] && install -m 0644 "$f" root/fw/
+	done
+fi
 # ... and the image of the Wi-Fi DSP, from /vendor/firmware_mnt/image of the same Android into ../fw-wifi
 # (drivers/wifi/hakios.wifi.c; 7.6 MB), with what the radio's firmware is sent once it runs: this phone's
 # board data and the regulatory database (image/qca6750 there; 60 and 24 KB)
