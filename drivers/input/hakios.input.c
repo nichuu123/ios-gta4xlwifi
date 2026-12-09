@@ -328,24 +328,22 @@ hakios_input_init(void)
 	hakios_hx83102_init();
 	{
 		/*
-		 * boot-arg acpm=1: ask the always-on power processor (drivers/soc/exynos/hakios.exynos_acpm.c) and, if it
-		 * answers, read the PMIC's first registers. The PMIC's rails, the Speedy buses (the RT5665 codec's) and the
-		 * AUD clocks all go through it, so this is the first piece sound and the fuel gauge need. Nothing is written.
+		 * Ask the always-on power processor (drivers/soc/exynos/hakios.exynos_acpm.c) and, if it answers, read the
+		 * PMIC's first registers. The PMIC's rails, the Speedy buses (the RT5665 codec's) and the AUD clocks all go
+		 * through it, so this is the first piece sound and the fuel gauge need. Read only: nothing is written.
+		 * No boot-arg: the first boot with ACPM built in showed its firmware table read (the bus: DVFS lines) and no
+		 * line from here, so this is asked every time and says what it gets.
 		 */
-		uint32_t on = 0;
+		extern bool hakios_acpm_init(int (*)(const char *, ...));
+		extern int hakios_acpm_pmic_read(uint32_t type, uint32_t reg, uint8_t *value);
+		bool up = hakios_acpm_init(printf);
+		uint8_t first = 0, second = 0;
 
-		if (PE_parse_boot_argn("acpm", &on, sizeof(on)) && on != 0) {
-			extern bool hakios_acpm_init(int (*)(const char *, ...));
-			extern int hakios_acpm_pmic_read(uint32_t type, uint32_t reg, uint8_t *value);
-			bool up = hakios_acpm_init(printf);
-			uint8_t first = 0, second = 0;
-
-			printf("acpm: %s\n", up ? "the firmware answered on the mailbox" : "no answer: not used");
-			if (up && hakios_acpm_pmic_read(1, 0x00, &first) == 0 && hakios_acpm_pmic_read(1, 0x01, &second) == 0) {
-				printf("acpm: the PMIC's registers 0x00 and 0x01: %02x %02x\n", first, second);
-			} else if (up) {
-				printf("acpm: the PMIC did not answer on channel 2 (Speedy)\n");
-			}
+		printf("acpm: %s\n", up ? "the firmware answered on the mailbox" : "no answer: not used");
+		if (up && hakios_acpm_pmic_read(1, 0x00, &first) == 0 && hakios_acpm_pmic_read(1, 0x01, &second) == 0) {
+			printf("acpm: the PMIC's registers 0x00 and 0x01: %02x %02x\n", first, second);
+		} else if (up) {
+			printf("acpm: the PMIC did not answer on channel 2 (Speedy)\n");
 		}
 	}
 	hakios_s6sy761_init();

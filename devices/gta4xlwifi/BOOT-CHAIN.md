@@ -411,4 +411,24 @@ registers `0x00` and `0x01`, and write nothing. The bus and DVFS clients stay of
 `cpufreq_lit`/`cpufreq_big`. `build/esp.img` `0054ccee…` is that image; its log says whether the firmware answers,
 which is the gate for the PMIC's rails, the RT5665 codec on the Speedy bus and the AUD clocks of the ABox.
 
-The order for the next runs: this ACPM answer, then the touch chip's supply, then the codec and the ABox.
+### ACPM answers on the tablet (9 December 2026)
+
+`build/esp.img` `0054ccee…` was flashed and booted, and its log has 13 `bus: DVFS` lines that no earlier log has — the
+firmware's table in the APM's SRAM, read over the mailbox, one line a domain:
+
+    bus: DVFS 2 (CPUCL0): 16 levels, the boot's level 10; 2054000/1293750 … 403000/581250
+    bus: DVFS 3 (CPUCL1): 20 levels, the boot's level 12; 2704000/1181250 … 728000/618750
+    bus: DVFS 4 (G3D):    11 levels, the boot's level 10; 1053000/950000 … 260000/581250
+    bus: DVFS 0 (MIF):    10 levels …   bus: DVFS 9 (AUD): 1 level, 1000000 kHz
+
+Those are this tablet's own rates (a 9611: 4 A53 to 2054 MHz, 4 A73 to 2704 MHz, a G72 MP3), so the mailbox at
+`0x11900000`, the SRAM at `0x02039000` and the firmware table at `+0x6F00` are right, and the PMIC's channel (2) can
+be asked. Domains 10 to 12 (IVA, SCORE, CP) are not this SoC's and read as nonsense; nothing writes them.
+
+The `acpm:` line this log does not have is the probe's own: its boot-arg gate is gone now, so `build/esp.img`
+`8fbdeb85…` asks ACPM at every start and prints the PMIC's registers `0x00` and `0x01` it gets back.
+
+Still not working: **touch** (the chip answers `0xff` to every read though the bus, the reset and the pins are
+right) and **audio** (nothing plays; the codec and the ABox are not driven). ACPM is the door both need.
+
+The order for the next runs: the PMIC's answer, then the touch chip's supply, then the codec and the ABox.
