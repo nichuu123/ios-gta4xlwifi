@@ -538,3 +538,24 @@ Wi-Fi's step 1 also ran (`a51wifi=1`):
 
 The radio's block is powered (its PMU control word is set) but its sequencer is idle at state 0: it is waiting for the
 firmware image, which this port does not have yet (the phone's own files, which are not in this repository).
+
+## The tablet's Wi-Fi is the same SLSI S620 family, but its firmware is missing (9 December 2026)
+
+The tablet's own Android kernel config says which radio it has
+(`refs/kernel-gta4xl/arch/arm64/configs/exynos9611-gta4xlwifi_defconfig`):
+
+    CONFIG_SCSC_CORE=y
+    CONFIG_SCSC_WLBT_CONFIG_PLATFORM="leman_s620_univ"
+    CONFIG_SCSC_CORE_FW_LOCATION="/vendor/etc/wifi"
+
+So the Model 9611's Wi-Fi in this tablet is the same Samsung SLSI "SCSC" design as the A51's, and the A51 driver
+(`drivers/wifi/a51/`) is the right family. What is model-specific is the SCSC platform name, `leman_s620_univ`, and the
+firmware and configuration files that the Android system kept in `/vendor/etc/wifi`.
+
+Neither file is on this machine: `mx140.bin` (the firmware the driver loads as `fw/mx140.bin`) and the keep-alive patch
+`wlbt_ka_patch.bin` are not in the repository or in `userland/fw`, and the tablet's own copy is gone (its Android
+partitions are wiped; a search over the mounted recovery filesystems for both names found nothing). Without the
+firmware the radio's sequencer stays at state 0, which is exactly what step 1 read.
+
+So Wi-Fi cannot be finished here: it needs `mx140.bin` and `wlbt_ka_patch.bin` from an A51 (or another S620 device)
+Android `/vendor/etc/wifi`, put in `userland/fw/`. Nothing in the code can replace them.
