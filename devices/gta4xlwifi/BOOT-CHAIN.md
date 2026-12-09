@@ -764,3 +764,23 @@ log; the last one before a panic names the culprit. Up to 400 lines.
 
 Caveat: the first boot of `9c61ed13` fell back to Lineage recovery and the second boot of the same image ran. Why is
 `unknown`; the image was written once and read back, and its SHA-256 matched.
+
+## The service sends nothing, and the firmware still dies: the loop's own work (9 December 2026)
+
+ESP `356ce47c…` (kernel `g63a58c11-dirty`, `a51wifi=8 a51wifi_trace=1`) was written, read back and booted, and its log
+was captured in a loop (`/tmp/l8-*.txt`) so the tail before the panic stayed. Every host signal now passes
+`hip_put()`, which traces it:
+
+    a51wifi: step 5: MLME-ADD-VIF.req over HIP4 (log stream was 0/165, caught up)
+    a51wifi: sent signal 2007 to FH_CTRL (38 bytes, 0 payload)
+    a51wifi: step 5: MLME-ADD-VIF.cfm: vif 1, result 0 (SUCCESS)
+    a51wifi: service: the radio is Darwin's Wi-Fi (en0); headroom 248, tailroom 26
+    a51wifi: radio recovery: validated firmware panic; attempt 1/3, tx 0 rx 0 mailbox 0
+
+`2007` (MLME-ADD-VIF.req) is the last and only signal sent before the panic, and `a51wifi=6` sends the same one and
+survives. So the firmware is killed by the service loop itself, not by a request from Darwin: `wr(INTCR0, 0xff << 16)`
+each pass, `wifi_aux_service()` (four shared-memory rings: the HIP to-AP ring, `0x1000`, `0x3000`, and the firmware's
+4096-entry log ring at `0x5000` whose read index the host advances), `hip_take`, `svc_reclaim`, `link_progress`.
+
+`a51wifi_aux=N` now picks the drains by bit (0 to-AP, 1 `0x1000`, 2 `0x3000`, 3 the log ring; all on by default).
+Prepared: `build/esp-aux0.img`, `f68c9617…`, `a51wifi=8 a51wifi_trace=1 a51wifi_aux=0` — not written to the tablet.

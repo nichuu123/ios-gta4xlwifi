@@ -150,6 +150,13 @@ static bool wifi_recovering, wifi_transport_fault, svc_attached;
 /* Both a STARTUP hook and the input layer call the init; the radio is started once, and en0 is made once. */
 static bool wifi_begun;
 static uint32_t svc_trace;                      /* a51wifi_trace=1: a line for each signal the service sends */
+/*
+ * a51wifi_aux=N: which shared-memory rings the service loop drains (bit 0 the HIP to-AP ring, 1 the 0x1000 aux ring,
+ * 2 the 0x3000 aux ring, 3 the firmware's log ring at 0x5000). All of them unless the boot-arg says otherwise. The
+ * =8 run panics the firmware with no signal sent after MLME-ADD-VIF.req (2007); the =6 run, which never drains
+ * these, does not, so one of these four drains is the first thing to take away.
+ */
+static uint32_t wifi_aux_mask = 0xf;
 static unsigned wifi_restarts;
 static uint32_t wifi_steps;
 static char wifi_state[256] = "";
@@ -2013,10 +2020,18 @@ wifi_aux_drain(vm_offset_t mbox, uint32_t ring, uint32_t index, uint32_t count, 
 static void
 wifi_aux_service(vm_offset_t mbox)
 {
-	wifi_aux_drain(mbox, MX_TOAP_RING, MX_TOAP_RIDX, MX_PACKETS, MX_PACKET_SIZE, 1, false);
-	wifi_aux_drain(mbox, 0x1000, 0x1800, 512, 4, 3, false);
-	wifi_aux_drain(mbox, 0x3000, 0x3800, 512, 4, 1, false);
-	wifi_aux_drain(mbox, 0x5000, 0x9000, 4096, 4, 4, true);
+	if (wifi_aux_mask & 1) {
+		wifi_aux_drain(mbox, MX_TOAP_RING, MX_TOAP_RIDX, MX_PACKETS, MX_PACKET_SIZE, 1, false);
+	}
+	if (wifi_aux_mask & 2) {
+		wifi_aux_drain(mbox, 0x1000, 0x1800, 512, 4, 3, false);
+	}
+	if (wifi_aux_mask & 4) {
+		wifi_aux_drain(mbox, 0x3000, 0x3800, 512, 4, 1, false);
+	}
+	if (wifi_aux_mask & 8) {
+		wifi_aux_drain(mbox, 0x5000, 0x9000, 4096, 4, 4, true);
+	}
 }
 
 /* Samsung fw_panic_record.c: version 2, byte length, XOR checksum seeded a5a5a5a5.
@@ -2870,6 +2885,13 @@ a51wifi_init(void)
 		return;                         /* nothing is touched unless a boot-argument asks */
 	}
 	wifi_begun = true;
+	{
+		uint32_t aux = 0;
+
+		if (PE_parse_boot_argn("a51wifi_aux", &aux, sizeof(aux))) {
+			wifi_aux_mask = aux;
+		}
+	}
 	wifi_report("a51wifi: step 1: the PMU's WLBT registers and the AP-WLBT mailbox, read\n");
 	pmu = ml_io_map(PMU_PHYS, 0x1000);
 	mbox = ml_io_map(MBOX_PHYS, 0x1000);
