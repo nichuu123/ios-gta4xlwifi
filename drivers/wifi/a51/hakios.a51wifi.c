@@ -519,6 +519,16 @@ hip_put(vm_offset_t mbox, uint32_t offset, int q, uint8_t pool, uint8_t clas, co
 	w8(h + HIP_SCOREBOARD + q, (uint8_t)(w + 1));
 	cache_out(h + HIP_SCOREBOARD, 8);
 	wr(mbox + MBOX_INTGR1, 1u << HIP_FROMHOST_BIT);
+	/*
+	 * a51wifi_trace=1: every signal the host sends, from every path (hip_send, svc_send, the scan), so the last request
+	 * before a firmware panic is known. The service run (a51wifi=8) panics the S620 firmware with nothing transmitted.
+	 */
+	if (svc_trace && svc_trace < 400) {
+		svc_trace++;
+		wifi_report("a51wifi: sent signal %04x to %s (%u bytes, %u payload)\n",
+		    length >= 2 ? (uint32_t)(signal[0] | signal[1] << 8) : 0, q == Q_FH_CTRL ? "FH_CTRL" : "FH_DAT", length,
+		    payload_length);
+	}
 	return true;
 }
 
@@ -1445,17 +1455,6 @@ svc_send(bool data, const uint8_t *sig, uint32_t length, const uint8_t *payload,
 		svc.dat_busy_most = svc.dat_busy;
 	}
 	lck_mtx_unlock(&svc_lock);
-	/*
-	 * a51wifi_trace=1: every signal the service sends, so the firmware's last request before a panic is known. The
-	 * service run (a51wifi=8) panics the S620 firmware about 30 s in with nothing transmitted; the driver's own scan
-	 * (a51wifi=6) does not, so the request that kills it comes from here.
-	 */
-	if (put && svc_trace && svc_trace < 400) {
-		svc_trace++;
-		wifi_report("a51wifi: sent signal %04x (%u bytes, %u payload, %s)%s\n",
-		    length >= 2 ? (uint32_t)(sig[0] | sig[1] << 8) : 0, length, payload_length, data ? "data" : "control",
-		    put ? "" : " NOT SENT");
-	}
 	return put;
 }
 
