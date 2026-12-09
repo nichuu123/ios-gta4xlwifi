@@ -1679,12 +1679,16 @@ clock_thread(__unused void *parameter, __unused wait_result_t result)
 			continue;
 		}
 		sram_string(rd(p + 44), name, sizeof(name));
-		for (int t = 0; t < 240 && name[0] && (file = hakios_image_file("fw", name, &size, NULL)) == NULL; t++) {
-			IOSleep(500);
-		}
+		/*
+		 * Asked once: the small image is mounted by now, so a file that is not there will not appear by waiting. The
+		 * first run with a51gpu_clock=1 waited the full two minutes for two files that were never there
+		 * (fw/exynos9610_acpm_fvp.fw and fw/exynos9610_acpm_tmu.fw), and said so only at the end.
+		 */
+		file = name[0] ? hakios_image_file("fw", name, &size, NULL) : NULL;
 		if (file == NULL || size == 0 || (size & 3) || id > 31 ||
 		    size > ACPM_SRAM_SIZE || !acpm_range_valid(base, (uint32_t)size)) {
-			clock_said("step 2: plugin %u's file fw/%s not found or does not fit (%llu bytes at %x)", id, name, size, base);
+			clock_said("step 2: plugin %u's file fw/%s %s (%llu bytes at %x)", id, name,
+			    file == NULL ? "is not in the small image" : "does not fit", size, base);
 			return;
 		}
 		for (uint64_t off = 0; off + 4 <= size; off += 4) {
@@ -2037,11 +2041,11 @@ a51gpu_init(void)
 			 * read, or the read comes first and the last two boots (a51gpu=4) stopped there. Wait for its step 3, which
 			 * is where the levels are asked for, and do not touch the block when it did not get there.
 			 */
-			for (int i = 0; i < 500 && !clock_at_step3; i++) {
+			for (int i = 0; i < 200 && !clock_at_step3; i++) {
 				delay(10);
 			}
 			a51_report("a51gpu: the ACPM clock thread %s (GPU clock tree %s)\n",
-			    clock_at_step3 ? "reached its step 3" : "did not reach its step 3 in 5 s",
+			    clock_at_step3 ? "reached its step 3" : "did not reach its step 3 in 2 s",
 			    clock_tree_ok ? "readable" : "not readable");
 		}
 	}

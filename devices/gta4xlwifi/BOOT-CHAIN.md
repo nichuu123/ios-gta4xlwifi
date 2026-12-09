@@ -657,3 +657,59 @@ Built on 9 December: kernel `2.1.13-scion-darwin22.5-exynos9611-g7e6377ed-dirty`
 kext symbol-set steps failed, as they always do here. **None of it has run:** the image still has to be written from
 Lineage recovery (`dd if=/tmp/hakios-esp.img of=/dev/block/by-name/userdata bs=1M`), and that write needs the owner's
 yes.
+
+## The radio's WLAN service starts, and the firmware panics 30 s later (9 December 2026)
+
+ESP `f8b8b00e…` (kernel `g7e6377ed-dirty`, command line `a51gpu=4 a51gpu_clock=1 a51wifi=8`) was written to
+`userdata` from Lineage recovery, read back with the same SHA-256, and booted. The log is `/tmp/log24.txt` (83,869
+bytes, taken with `fastboot oem log` + `get_staged` while the kernel ran).
+
+### Wi-Fi: the single start changed everything
+
+    net: en0 attached on the Galaxy A51's radio (Samsung WLBT) (a radio), link down
+    a51wifi: step 3: MM_START_IND from the firmware: channel 0, message 0, arg 0 (raw 00 00 00 00 00 00 ff ff); ring indices were 0/1
+    a51wifi: step 4: SM_MSG_START_CFM, WLAN started (channel 1, service 1, message 1); the firmware took config version 4:
+             SAP MLME e07, MA e01, debug d03, test e00, build 0, patch 0, headroom 248, tailroom 26; MIB 3602 bytes
+    a51wifi: step 5: MLME-ADD-VIF.cfm: vif 1, result 0 (SUCCESS); signals seen: 8301 8301 8301 8301 8301 8301 8301 2107
+    a51wifi: service: the radio is Darwin's Wi-Fi (en0); headroom 248, tailroom 26
+
+`MM_START_IND`, the to-AP ring (0/1, and it moved), `SM_MSG_START_CFM`, the MIB of 3,602 bytes, `ADD-VIF` and the
+en0 attach are all in that log. The earlier run's silence (`to-AP ring 0/0`, panic record zero) was the double start:
+the second pass wrote the firmware image into the core's memory again and started the core while the first firmware
+was running. Both open questions are answered — `en0` was attached all along, and `MM_START_IND` comes when the radio
+is started once.
+
+### Then the firmware asserts
+
+About 30 s after `WLAN started`, four times in a row (61 s, 93 s, 131 s, 173 s):
+
+    a51wifi: radio recovery: validated firmware panic; attempt 1/3, tx 0 rx 0 mailbox 0
+    a51wifi: radio reset confirmed: sequencer 0x80
+    ... (restart; same sequence) ...
+    a51wifi: radio recovery exhausted (3 restarts); reboot required
+
+Its panic record has real words now (`00000002 000000d4 000b50ff 25002a02 016e56fe …`, PC-looking `801c0ed8`
+`801c065b`), so its own fault handler ran; its log ring is all zeros. Nothing was transmitted (`tx 0 rx 0`), so the
+firmware died before any frame. What is proven: the crash is repeatable and happens after the service starts, not
+during the boot ROM's CFG_REQ.
+
+The next test is the one that tells the two apart: `a51wifi=5` (boot ROM, CFG_REQ, `MM_START_IND`, `START_CFM`,
+`ADD-VIF`, then stop and leave the firmware alone) against `a51wifi=8` (the service loop runs). If it panics at 5 too,
+the firmware needs something the AP must do all the time; if only at 8, the service's own traffic is the cause.
+
+### The GPU's order fix worked: nothing was read, and the boot went on
+
+    a51gpu: the G3D clock through ACPM first
+    a51gpu: clock step 1: ACPM's plugins (6 at SRAM 5970) and channels
+    a51gpu: ACPM plugin 1: id 1 base c401 size 8c00 attached 1 stay 1 file "plugin_DVFS_0_0_0.fw"
+    a51gpu: ACPM plugin 2: id 2 base 9001 size 1400 attached 0 stay 1 file "exynos9610_acpm_fvp.fw"
+    a51gpu: ACPM plugin 4: id 4 base a401 size 1400 attached 0 stay 1 file "exynos9610_acpm_tmu.fw"
+    a51gpu: the ACPM clock thread did not reach its step 3 in 5 s (GPU clock tree not readable)
+    a51gpu: step 4 not taken: the GPU's clock was not raised, and reading a gated block stops this boot (a51gpu=4)
+
+The old code read the GPU's registers before that thread could run; this run did not touch them and the tablet booted
+to iPadOS (`Darwin 22.5.0 iPad7,5`, `init: process 1, started as /sbin/launchd`, `=== 38 checks, 0 failed ===`). The
+clock cannot be raised without two files this image does not have: `fw/exynos9610_acpm_fvp.fw` (the DVFS plugin) and
+`fw/exynos9610_acpm_tmu.fw` (the thermal plugin), 0x1400 bytes each, from an Exynos 9610 Android `/vendor/firmware`.
+`plugin_DVFS_0_0_0.fw` is attached already (by the boot loader), so the DVFS channel exists but has no handler for a
+request. The clock thread now asks for its files once instead of waiting two minutes, and step 4 waits 2 s.
