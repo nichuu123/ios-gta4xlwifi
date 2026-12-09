@@ -176,35 +176,40 @@ dsim_send(const uint8_t *data, uint32_t len)
 }
 
 /*
- * The panel's brightness: DCS 0x51 with the light level in nits, 12 bits. The curve: 2 to 400 nits -- the range this
- * panel's own driver publishes (EXTEND_BRIGHTNESS) -- on a square-ish law, so that each step looks like the last one.
- * Level 0 is the panel's dimmest, not "off": the off is the panel's sleep, which this driver does not have.
+ * The panel's brightness: DCS 0x51 with the panel's own brightness code, and the code RISES with the light. Samsung's
+ * table for THIS panel (refs/kernel-gta4xl .../panels/hx83102e_gta4xl_param.h, `brightness_table`, 307 levels) starts
+ * at 30 for its dimmest usable level, is 1400 at level 128 and ends at 3030 at level 255 -- and only the very last entry
+ * (level 306) is 3445. Two earlier versions of this driver were wrong and the tablet showed it: the first sent the nits
+ * themselves (152 then 400), the second inverted them (code 0x00C = 12), and that is almost black -- which is what the
+ * owner saw: a black screen. The line here follows the table's own shape: 30 at level 2, 3030 at level 255.
+ * `panel_code=HEX` sends a raw code instead, for a test. Level 0 and 1 are the dimmest code, not "off": off is the
+ * panel's sleep, which this driver does not have.
  */
+static uint32_t panel_code_arg;                  /* panel_code=HEX: sent instead of the level */
 static int
 panel_set(int level)
 {
 	uint8_t bl[3];
-	uint32_t span, nits;
+	uint32_t code;
 
 	if (!decon_on || level < 0 || level > 255) {
 		return EINVAL;
 	}
-	/* (level / 255)^2.2 * 398 + 2, in integers: (l*l*l) / 255^3 is too dark, so a square and a half is used */
-	span = (uint32_t)level * (uint32_t)level;
-	nits = 2 + (span * 398) / (255u * 255u) * 3 / 2;
-	if (nits > 400) {
-		nits = 400;
+	code = panel_code_arg != 0 ? panel_code_arg :
+	    (level < 2 ? 30u : 30u + ((uint32_t)level - 2u) * 3000u / 253u);
+	if (code > 0xfff) {
+		code = 0xfff;
 	}
 	bl[0] = 0x51;
-	bl[1] = (uint8_t)((nits >> 8) & 0x0f);
-	bl[2] = (uint8_t)(nits & 0xff);
+	bl[1] = (uint8_t)((code >> 8) & 0x0f);
+	bl[2] = (uint8_t)(code & 0xff);
 	if (!dsim_send(bl, sizeof(bl))) {
 		panel_failed++;
 		return EIO;
 	}
 	panel_sent++;
 	panel_level = level;
-	hakios_tl("decon: brightness %d sent: %u nits (%02x %02x)\n", level, nits, bl[1], bl[2]);
+	hakios_tl("decon: brightness %d sent: code %u/%u (%02x %02x)\n", level, code, 3030u, bl[1], bl[2]);
 	return 0;
 }
 
@@ -325,6 +330,7 @@ dec_9611_init(void)
 	} else {
 		hakios_tl("decon: the brightness service refused this driver's setter\n");
 	}
+	(void)PE_parse_boot_argn("panel_code", &panel_code_arg, sizeof(panel_code_arg));
 	if (PE_parse_boot_argn("panel_br", &level, sizeof(level)) && level <= 255) {
 		hakios_tl("decon: panel_br=%u: %s\n", level, panel_set((int)level) == 0 ? "sent" : "NOT sent");
 	}

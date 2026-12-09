@@ -925,3 +925,27 @@ Two things to know about that run:
   has to give it as `decon_fb=0xca000000`.
 - The brightness packet went out: DCS `0x51`, payload `00 98` (152 nits for level 128). Whether the glass changed is
   the owner's to say; the log only says the packet was taken by the DSIM's header FIFO.
+
+## The brightness code rises with the light: the panel's own table (9 December 2026)
+
+Two wrong packets, both seen on the tablet, and the third one right:
+
+| sent | what the owner saw | why it was wrong |
+| --- | --- | --- |
+| `0x0098` (level 128 as 152 "nits") | normal → dim | the register is not nits |
+| `0x0190` (level 255 as 400 "nits") | still dim | same |
+| `0x000C` (400 nits inverted, "4800 / nits") | **black screen** | 12 is almost the panel's darkest code |
+| `0x0BD6` (3030) | the test now | level 255 of the panel's own table |
+
+The table is Samsung's for this exact panel
+(`refs/kernel-gta4xl .../dpu20/panels/hx83102e_gta4xl_param.h`, `brightness_table`, 307 entries): level 2 = `30`,
+level 128 = `1400`, level 255 = `3030`, and only level 306 = `3445`. **A larger code is a brighter screen.** The driver
+now maps level to `30 + (level - 2) * 3000 / 253`, which is that table's own slope, and `panel_code=HEX` sends a raw
+code for a test.
+
+Booted as ESP `4fd56fb4…` (`decon=1 panel_br=255`, kernel `gd22afccf-dirty`): `decon: brightness 255 sent: code
+3030/3030 (0b d6)`, iPadOS up (`Darwin 22.5.0 iPad7,5`, `=== 38 checks, 0 failed ===`), log `/tmp/log38.txt`.
+
+What is proven about the panel from these four runs: the DCS `0x51` long write reaches it and changes the light (dim,
+dimmer, black, all with the number in the packet). What is not proven: that Samsung's own middle values look right,
+since the curve here is a straight line through that table's ends.
