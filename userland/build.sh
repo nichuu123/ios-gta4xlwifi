@@ -163,8 +163,12 @@ source ../xnu-env.sh
 CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
 LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
 DYN="xnu-clang -arch arm64 -isysroot ${THEOS:-$HOME/theos}/sdks/iPhoneOS16.5.sdk -O1"
-DARWIN=../sysimage
-CACHE=$DARWIN/20F66__iPhone10,3_6
+# SYSIMAGE=DIR: the unpacked user space to build from, ../sysimage (the iPhone X's 16.5 image) unless another is named,
+# as for the iPadOS switch (docs/ipados.md): SYSIMAGE=../sysimage-ipad CACHE=../sysimage-ipad/20F66__iPad7,5
+DARWIN=${SYSIMAGE:-../sysimage}
+# the dyld shared cache's directory in that image: 20F66__iPhone10,3_6 for the iPhone X's and 20F66__iPad7,5 for the
+# iPad 6th generation's, so it is found by name rather than guessed
+CACHE=${CACHE:-$(ls -d $DARWIN/20F66__* 2>/dev/null | head -1)}
 # sysimage/rootfs and sysimage/cryptex must be this copy's own directories of hard links, the way
 # tools/new-workspace.sh makes them. A symlink to another copy's tree makes sysroot a symlink too, because
 # cp -a does not follow one, and then every rm -rf and mv below edits the shared extraction in place. That

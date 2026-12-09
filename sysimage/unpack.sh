@@ -127,7 +127,11 @@ if [ ! -f .done-cryptex ]; then
 	unzbm_all cryptex.cache
 	mv cryptex.cache/System/Library/Caches/com.apple.dyld $CACHE
 	rm -rf cryptex.cache
-	[ "$(ls $CACHE | wc -l)" -eq 43 ] || { echo "unpack.sh: the dyld shared cache is incomplete"; exit 1; }
+	# the iPhone X's cache is 43 files and an iPad's is 45 (the arm64e one is a different set): the count
+	# differs by build, so only a cache too small to be whole is refused, and its architecture is said out loud
+	count=$(ls $CACHE | wc -l)
+	[ "$count" -ge 30 ] || { echo "unpack.sh: the dyld shared cache is incomplete ($count files)"; exit 1; }
+	echo "unpack.sh: $count files of $(ls $CACHE | grep -o 'dyld_shared_cache_[a-z0-9]*' | head -1)"
 	touch .done-cryptex
 	[ -n "$KEEP" ] || rm -f cryptex-os.dmg
 fi

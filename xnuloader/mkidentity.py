@@ -97,9 +97,14 @@ def main():
                                     'platform-name', 'time-stamp', 'secure-root-prefix'))
     emit('identity_product', children['product'][0], ('name', 'AAPL,phandle'))
     product = {name_of(c): c for c in children['product'][1]}
-    emit('identity_haptics', product['haptics'][0], ('name', 'AAPL,phandle'))
-    # (the camera's: the loader takes from it what the hardware here has, the flash so far)
-    emit('identity_camera', product['camera'][0], ('name', 'AAPL,phandle'))
+    # Haptics and the camera are the phone's: an iPad's tree has no haptics node at all (an iPad has no taptic
+    # engine), and what is absent is written as an empty table, which is what the loader reads for "not here".
+    for label, node in (('identity_haptics', 'haptics'), ('identity_camera', 'camera')):
+        if node in product:
+            emit(label, product[node][0], ('name', 'AAPL,phandle'))
+        else:
+            sys.stderr.write('mkidentity.py: this device tree has no /product/%s node: %s is empty\n' % (node, label))
+            emit_empty(label)
 
 
 if __name__ == '__main__':
