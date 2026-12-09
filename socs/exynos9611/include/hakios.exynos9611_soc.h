@@ -106,6 +106,22 @@
 #define EXYNOS_USI_PERI_SPI0_MODE_PA            0x10011030UL    /* DT: usi_peri_spi_0 (2 = SPI) */
 #define EXYNOS_PINCTRL_TOP_PA                   0x139B0000UL    /* DT: pinctrl@139B0000 (gpp2 0x040, gpg1 0x0E0) */
 
+/*
+ * The always-on power processor (APM) and its ACPM firmware, which this SoC reaches the PMIC, the AUD clocks and the
+ * Speedy buses through. The tablet's own DT (exynos9610.dts):
+ *   acpm     { reg = <0x11820000 0x1000> (TIMER_APM), acpm-ipc-channel = <4>, fvmap_offset = <0x6000> }
+ *   acpm_ipc { reg = <0x11900000 0x1000> (AP2APM MAILBOX), <0x02039000 0x15000> (APM SRAM),
+ *              initdata-base = <0x6F00> }
+ *   the S2MPU09 (s2mpu09mfd@00 under speedy@11a10000) takes its registers on "acpm-ipc-channel = <2>".
+ * The first three SRAM pages are the ones the 9810 header calls unmapped (0x3000 below are not read).
+ */
+#define EXYNOS_APM_MBOX_PA                      0x11900000UL    /* DT: acpm_ipc, "AP2APM MAILBOX" */
+#define EXYNOS_APM_SRAM_PA                      0x02039000UL    /* DT: acpm_ipc, "APM SRAM" */
+#define EXYNOS_ACPM_SRAM_SIZE                   0x15000
+#define EXYNOS_ACPM_SRAM_FIRST                  0x3000
+#define EXYNOS_ACPM_INITDATA                    0x6F00          /* DT: acpm_ipc, initdata-base */
+#define EXYNOS_ACPM_FVMAP_OFFSET                0x6000          /* DT: acpm, fvmap_offset */
+
 /* poweroff */
 #define EXYNOS_POWEROFF_PMU_PS_HOLD_CONTROL     0x330Cu          /* PMU + 0x330C, the offset the 9810 uses */
 
@@ -119,5 +135,6 @@
 #define HAKIOS_SOC_HAS_DPP_PA                   0
 #define HAKIOS_SOC_HAS_DPU_DMA_PA               0
 #define HAKIOS_SOC_HAS_UFS_HCI_PA               1
+#define HAKIOS_SOC_HAS_APM_MBOX_PA              1   /* the ACPM mailbox at 0x11900000 (see above) */
 
 #endif /* _SYS_HAKIOS_EXYNOS9611_SOC_H_ */

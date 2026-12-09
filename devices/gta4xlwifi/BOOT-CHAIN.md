@@ -371,5 +371,44 @@ No audio driver is built for this board, and the reason is the route, not the co
   mailbox** (`drivers/soc/exynos/hakios.exynos_acpm.c` is the S9's M3 mailbox, not this one). Until ACPM answers, no
   codec can be configured and no rail can be switched.
 
-The order for the next runs: the 3-mode touch fix and the 1200 x 2000 display (`build/esp.img` `15a15738…`), then the
-keys under a real press, then ACPM for the PMIC and the codec.
+## The second run: the picture is 1200 x 2000, the chip is still silent (9 December 2026)
+
+`build/esp.img` `15a15738…` was written from recovery, read back with the same SHA-256 and booted. Its log (223,208
+bytes) has both answers:
+
+    hx83102: reset low: gpg1 CON 00011101 DAT 0000000c (bit 4 low)
+    hx83102: reset high: gpg1 CON 00011101 DAT 0000001c (bit 4 high)
+    hx83102: after setup gpp2 CON 00002222 PUD 11110000 (0x2222 is function 2 on pins 0..3), gpa0 CON 00000000 DAT 0000004d
+    hx83102: CID major at 0xe802: ff          (and every other register read: ff)
+    backboardd[16:216] [Display] StartWindowServer: main display info:...size:{1200,2000} scale:3 ...LCD 1200x2000>
+
+- **The display is the panel's own size now.** iOS lays itself out at 1200 x 2000 at 3 pixels a point (400 x 666
+  points) and the window server reports `LCD 1200x2000`, so nothing is scaled. The log does not say how it looks: only
+  the owner can say that.
+- **The reset line really moves.** CON `00011101` is pin 4 an output; DAT goes `0c` (bit 4 low) and then `1c` (bit 4
+  high), so the 20 ms low and 50 ms high reach the chip. `gpp2` CON `00002222` is the four bus pins in function 2, and
+  `PUD 11110000` is the four of them with no pull.
+- **The chip still answers `0xff` at SPI mode 3**, with the bus clocking (36 transfers, 0 errors) and its IRQ high. The
+  mode was not the only thing. What is left is the chip itself: its supply or its power-on, which this board switches
+  through the PMIC (the S2MPU09, behind ACPM's Speedy channel 2).
+
+## ACPM, the block under the PMIC, the codec and the audio clocks (9 December 2026)
+
+The Exynos 9810's ACPM driver (`drivers/soc/exynos/hakios.exynos_acpm.c`, 881 lines) speaks the ACPM mailbox protocol
+(channel table, four-word requests, PMIC registers, DVFS). Its numbers come from the SoC header, so the 9611 gets them
+from its own device tree and is now built in:
+
+| What | Value | Source |
+| --- | --- | --- |
+| AP2APM mailbox | `0x11900000` | `acpm_ipc`, `reg` |
+| APM SRAM / size | `0x02039000`, `0x15000` | `acpm_ipc`, `reg` |
+| Firmware table | `SRAM + 0x6F00` | `acpm_ipc`, `initdata-base` |
+| fvmap (DVFS table) | `SRAM + 0x6000` | `acpm`, `fvmap_offset` |
+| PMIC channel | 2 | `s2mpu09mfd`, `acpm-ipc-channel` |
+
+`CONFIG_HAKIOS_EXYNOS_ACPM=y` with `acpm=1` makes `hakios_input_init()` ask the firmware once and read the PMIC's
+registers `0x00` and `0x01`, and write nothing. The bus and DVFS clients stay off: they need `bus_max`/`bus_log` and
+`cpufreq_lit`/`cpufreq_big`. `build/esp.img` `0054ccee…` is that image; its log says whether the firmware answers,
+which is the gate for the PMIC's rails, the RT5665 codec on the Speedy bus and the AUD clocks of the ABox.
+
+The order for the next runs: this ACPM answer, then the touch chip's supply, then the codec and the ABox.
