@@ -1018,3 +1018,32 @@ even though every process that should draw is alive.
 
 Next: the offsets for the iPad 6th generation's 16.5 cache (`sysimage-ipad/20F66__iPad7,5`), then a boot to see the
 home screen. Brightness stays as it is (`backlight=1` publishes only; code `0x0BD6` = normal and bright at level 255).
+
+## 9 December 2026, night: what a frame really needs
+
+The constant-delta offsets were written and booted (`esp-ui2.img`, 646078b4). The hooks still said `INCOMPLETE`, and
+the values they found (`is_ready: found 0x18a226eaa`, `renderer: found 0xe78bc010`) are the words at those addresses in
+`sysimage-ipad/20F66__iPad7,5` as well: the guessed addresses are not the CoreAnimation vtables, and a raw word there
+is an arm64e chained pointer, so comparing it with an unslid address could not have worked either.
+
+Two facts from the same boots changed the picture:
+
+- **The present path already works.** With `fps_log=1` the kernel's framebuffer says
+  `fps: 1 presented, 1 drawn, 0 flips, 0 lost … boot framebuffer` and `scan-out: fb_dpp=0 fb_flip=0 fps_log=1; the boot
+  framebuffer at 0xca000000, 1200x2000, 4800 bytes a row`. So a swap the window server hands over is copied into
+  `0xCA000000` by `MiniIOMobileFramebuffer` with no DPU involvement, and `IOMobileFramebufferCreateDisplayList` reports
+  `FB Count = 1`. The panel keeps the text console only because no further frame is drawn after that one.
+- **Metal is not the blocker.** Loading Metal inside backboardd's constructor printed `no device in this process;
+  CoreAnimation keeps OpenGL ES by itself`, and the same build stalled backboardd at `start HID system open`; it was
+  reverted (commits `d0f3eaa5`, `2d62cfa7`).
+
+`wsvt=1` (commit `ee20b30e`) finds the window server's display object at boot and prints the virtual table of the object
+behind it, with every pointer dereferenced only after `mach_vm_region` says the page is readable. It runs on a pthread:
+blocks queued on the main queue from the library's constructor never ran in two builds.
+
+The ESP can be written over USB in principle (`fastboot oem esp`, then `fastboot stage`), and `fastboot reboot recovery`
+is accepted. A 48 MiB image staged that way wedged the loader's command channel: `oem log` and `get_staged` return
+nothing afterwards, so the ESP must still be written from recovery. 64 MiB is over the loader's limit anyway.
+
+Next: read the `wsvt` lines, put those two vtable addresses into `inject.c` with the pointers the cache holds at the
+slots the code patches, and boot again; `fps:` then says whether frames follow.
