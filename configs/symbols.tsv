@@ -689,3 +689,9 @@ WIFI_WAIT	arg	wifi_wait	Wi-Fi	k	hakios.wifi.c	how long step 11 watches for the D
 WIFI_WATCH	arg	wifi_watch	Wi-Fi	k	hakios.wifi.c	
 WIFI_WIDE	arg	wifi_wide	Wi-Fi	k	lx_80211.c	
 XPCPROXY_IDVERSION	arg	xpcproxy_idversion	User space	k	hakios.exec.c	
+A51GPU	arg	a51gpu	GPU and display	k	hakios.a51gpu.c	run the first N steps (8: all, then a job test)
+A51GPU_KEEP	arg	a51gpu_keep	GPU and display	k	hakios.a51gpu.c	the GPU stays on and HakiosMali serves it
+A51GPU_CLOCK	arg	a51gpu_clock	GPU and display	k	hakios.a51gpu.c	set the G3D clock through ACPM first
+A51GPU_MHZ	arg	a51gpu_mhz	GPU and display	k	hakios.a51gpu.c	the G3D rate to ask ACPM for
+A51WIFI	arg	a51wifi	Wi-Fi	k	hakios.a51wifi.c	run the first N steps of the A51's Wi-Fi bring-up
+A51WIFI_SCAN	arg	a51wifi_scan	Wi-Fi	k	hakios.a51wifi.c	ask for a scan once the link is up

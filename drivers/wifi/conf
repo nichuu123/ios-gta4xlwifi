@@ -38,3 +38,12 @@ driver BRCMFMAC
 	help    (without it there is no station to give Darwin),
 	help    and the radio unpowered on the way back to the loader. Needs the firmware, NVRAM and CLM of the user's own phone
 	help    in fw-wifi/ (WIFI.md of starlte)
+
+driver A51WIFI
+	file    bsd/dev/hakios.a51wifi.c
+	file    bsd/dev/hakios.a51sta.c
+	file    bsd/dev/hakios.a51apple80211.c
+	file    bsd/dev/hakios.a51wpa.c
+	help    the Galaxy A51's Wi-Fi (same Exynos 9611: the SLSI/SCSC wlbt block at 0x119c0000) woken step by step
+	help    (a51wifi=N): its power and clocks, its firmware from the phone, a scan and an association; the A51's own
+	help    net and station layers come with it

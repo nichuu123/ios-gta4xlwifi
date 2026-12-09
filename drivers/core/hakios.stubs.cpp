@@ -13,7 +13,7 @@ HakiosMaliDrawn(__unused MiniIOSurface * surface, __unused uint64_t milliseconds
 }
 #endif
 
-#ifndef HAKIOS_ADRENO
+#if !defined(HAKIOS_ADRENO) && !defined(HAKIOS_A51GPU)
 /*
  * the display's driver asks whether the GPU is done with a surface before it shows it: with no Adreno, the Mali's
  * answer (drivers/gpu/mali/hakios.mali.cpp, or "done" above when it is left out too)

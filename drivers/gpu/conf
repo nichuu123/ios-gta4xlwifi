@@ -16,6 +16,15 @@ driver MALI
 	help    IOKit service Mesa's panfrost draws through; mali_gov=1 sets its clock (260, 455, 572 MHz) after its load and
 	help    the G3D's temperature. HakiOS's Mali-G52 driver of the Infinix Hot 20, ported
 
+driver A51GPU
+	file    bsd/dev/hakios.a51gpu.c
+	file    iokit/Kernel/hakios.a51mali.cpp iokitcpp
+	requires EXYNOS_ACPM
+	help    the Mali-G72 MP3 of the Exynos 9611 (the Galaxy A51's driver, same SoC: mali@11500000, PMU G3D at
+	help    0x11860000 + 0x4060, CMU_G3D at 0x11430000) woken step by step (a51gpu=N): power domain, the secure
+	help    monitor's protection restore, its registers, a reset, L2 and shader cores, a page table and a job; with
+	help    a51gpu=8 a51gpu_keep=1 the GPU stays on and HakiosMali serves it
+
 standard bsd/dev/hakios.vgpu.c
 	help    the virtio GPU (AVF): the 2D display path, the cursor queue and the device's interrupts (patches 1202, 1300-1305)
 

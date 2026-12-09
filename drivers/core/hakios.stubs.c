@@ -373,8 +373,11 @@ void hakios_wifi_quiesce(void) {}
 #endif
 
 #ifndef HAKIOS_WIFI_STA
-errno_t hakios_apple80211_ioctl(__unused u_long command, __unused void *data) { return EOPNOTSUPP; }
 void HakiosWLANStart(__unused const char *interface, __unused const uint8_t *address) {}
+#endif
+/* (the A51's Wi-Fi brings its own station and Apple80211 surface: HAKIOS_A51WIFI) */
+#if !defined(HAKIOS_WIFI_STA) && !defined(HAKIOS_A51WIFI)
+errno_t hakios_apple80211_ioctl(__unused u_long command, __unused void *data) { return EOPNOTSUPP; }
 void hakios_sta_attach(__unused const struct hakios_sta_ops *ops) {}   /* (hakios.lx.c: a radio's station, nobody to give it to) */
 void hakios_sta_lost(__unused int error) {}
 extern void loader_log_line(const char *line);

@@ -355,6 +355,13 @@ hakios_input_init(void)
 		extern void hakios_rt5665_init(void);
 		hakios_rt5665_init();
 	}
+	{
+		/* the A51's drivers for this same SoC: the GPU (a51gpu=N) and Wi-Fi (a51wifi=N), each opt-in by boot-arg */
+		extern void hakios_a51gpu_init(void);
+		extern void hakios_a51wifi_init(void);
+		hakios_a51gpu_init();
+		hakios_a51wifi_init();
+	}
 	hakios_exynos_mfc_init();
 	hakios_battery_init();
 	hakios_scfb_battery_init();

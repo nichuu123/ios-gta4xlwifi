@@ -50,6 +50,8 @@ gpu      iokit/Kernel/hakios.gpu.cpp
 gpu/mali bsd/dev/hakios.mali.c
 gpu/mali bsd/dev/hakios.mali_va.h
 gpu/mali iokit/Kernel/hakios.mali.cpp
+gpu/mali bsd/dev/hakios.a51gpu.c
+gpu/mali iokit/Kernel/hakios.a51mali.cpp
 
 camera   bsd/dev/hakios.camera.c
 camera   bsd/dev/hakios.torch.c
@@ -153,3 +155,7 @@ gpu/vgpu bsd/dev/hakios.vgpu3d_xnu.c
 audio   bsd/dev/hakios.scsnd.c
 camera  bsd/dev/hakios.sccam_torch.c
 power   bsd/dev/hakios.scfb_battery.c
+wifi/a51 bsd/dev/hakios.a51wifi.c
+wifi/a51 bsd/dev/hakios.a51wpa.c
+wifi/a51 bsd/dev/hakios.a51sta.c
+wifi/a51 bsd/dev/hakios.a51apple80211.c
