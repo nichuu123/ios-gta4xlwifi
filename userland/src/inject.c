@@ -102,8 +102,8 @@ replace_virtual(const char *what, uintptr_t slot, uintptr_t expected, void *repl
 
 /* ---- backboardd: CA::WindowServer ------------------------------------------------------------ */
 
-#define VT_APPLE_CLCD_DISPLAY   0x1d5b44520UL   /* vtable for CA::WindowServer::AppleCLCDDisplay */
-#define VT_EAGL_SERVER          0x1d5b45c58UL   /* vtable for CA::WindowServer::EAGLServer */
+#define VT_APPLE_CLCD_DISPLAY   0x1d5accc20UL   /* vtable for CA::WindowServer::AppleCLCDDisplay (iPad 7,5 20F66) */
+#define VT_EAGL_SERVER          0x1d5acdd58UL   /* vtable for CA::WindowServer::EAGLServer (iPad 7,5 20F66) */
 #define VSLOT(vtable, offset)   ((vtable) + 0x10 + (offset))
 
 #define DISPLAY_FLAGS(display)  (*(uint64_t *)((char *)(display) + 0x9f2))
@@ -218,7 +218,7 @@ my_render_update(void *server, void *update, unsigned *flags)
  * (The last of the ninety, "cst", is not asked about: the OpenGL ES renderer draws it with no
  * program at all. The lock screen's wallpaper goes that way; see plain_draw_begin() in eagl.c.)
  */
-#define VT_GLES_CONTEXT         0x1d5b3b540UL   /* vtable for CA::OGL::GLESContext */
+#define VT_GLES_CONTEXT         0x1d5ac3540UL   /* vtable for CA::OGL::GLESContext (iPad 7,5 20F66) */
 
 static int gl_loaded;                           /* CoreAnimation draws with OpenGL ES (opengl_es() below) */
 static void (*gl_function_refused)(unsigned function);  /* our OpenGL ES library keeps count (eagl.c, the census) */
@@ -334,7 +334,7 @@ watch_for_faults(void)
  * blur. CoreAnimation asks for the single-pass blur exactly when the radius is too small to need
  * the multi-pass one, so the four samples coincide and the pass copies what it was given.
  */
-#define CA_SHADER_TABLE         0x1d5b54790UL
+#define CA_SHADER_TABLE         0x1d5adcc90UL   /* CoreAnimation shader table (iPad 7,5 20F66) */
 
 static const char shadow_blur_source[] =
     "uniform lowp sampler2DRect texture0;\n"
@@ -551,8 +551,8 @@ my_function_uniform(void *context, unsigned index, size_t components, size_t cou
  * either). A line "-backboardd" in /private/var/db/HakiosMetal.clients does the same from the window
  * server's next start, without a boot (the plug-in reads it).
  */
-#define MTL_DEVICE_ARRAY        0x1e1efe9a0UL   /* Metal's static NSMutableArray *_deviceArray */
-#define CA_DETECT_DISPLAYS      0x1884da264UL   /* -[CAWindowServer _detectDisplays] */
+#define MTL_DEVICE_ARRAY        0x1e1efe1a0UL   /* Metal's static NSMutableArray (iPad 7,5 20F66) */
+#define CA_DETECT_DISPLAYS      0x188462264UL   /* -[CAWindowServer _detectDisplays] (iPad 7,5 20F66) */
 
 extern id objc_retain(id object);
 
@@ -656,27 +656,27 @@ static void
 window_server_fixes(void)
 {
 	window_server_chooses_its_renderer();
-	orig_is_ready = replace_virtual("is_ready", VSLOT(VT_APPLE_CLCD_DISPLAY, 0xb0), 0x1882f0908UL, my_is_ready);
-	orig_ignore_update_p = replace_virtual("ignore_update_p", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x138), 0x1882e0c90UL,
+	orig_is_ready = replace_virtual("is_ready", VSLOT(VT_APPLE_CLCD_DISPLAY, 0xb0), 0x188278908UL, my_is_ready);
+	orig_ignore_update_p = replace_virtual("ignore_update_p", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x138), 0x188268c90UL,
 	    my_ignore_update_p);
-	orig_begin_update = replace_virtual("begin_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x170), 0x1882ddda4UL,
+	orig_begin_update = replace_virtual("begin_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x170), 0x188265da4UL,
 	    my_begin_update);
-	orig_finish_update = replace_virtual("finish_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x178), 0x1882c8568UL,
+	orig_finish_update = replace_virtual("finish_update", VSLOT(VT_APPLE_CLCD_DISPLAY, 0x178), 0x188250568UL,
 	    my_finish_update);
-	orig_renderer = replace_virtual("renderer", VSLOT(VT_EAGL_SERVER, 0x1a0), 0x1882e2548UL, my_renderer);
-	orig_render_update = replace_virtual("render_update", VSLOT(VT_EAGL_SERVER, 0x178), 0x18835770cUL,
+	orig_renderer = replace_virtual("renderer", VSLOT(VT_EAGL_SERVER, 0x1a0), 0x18826a548UL, my_renderer);
+	orig_render_update = replace_virtual("render_update", VSLOT(VT_EAGL_SERVER, 0x178), 0x1882df70cUL,
 	    my_render_update);
 	if (gl_loaded) {
-		orig_function_supported = replace_virtual("function_supported", VSLOT(VT_GLES_CONTEXT, 0x378), 0x1884a9308UL,
+		orig_function_supported = replace_virtual("function_supported", VSLOT(VT_GLES_CONTEXT, 0x378), 0x188431308UL,
 		    my_function_supported);
 		if (gl_function_values != NULL) {
-			orig_function_uniform = replace_virtual("function_uniform", VSLOT(VT_GLES_CONTEXT, 0x388), 0x1884a9350UL,
+			orig_function_uniform = replace_virtual("function_uniform", VSLOT(VT_GLES_CONTEXT, 0x388), 0x188431350UL,
 			    my_function_uniform);
 		}
 		/* always, because the boot-args are read in another place than this and the order of the
 		   two is not ours to rely on; the hook writes nothing unless glcompile=1 */
 		orig_compile_shader = (uintptr_t (*)(void *, const char *))replace_virtual("compile_shader",
-		    VSLOT(VT_GLES_CONTEXT, 0x060), 0x1883fc808UL, my_compile_shader);
+		    VSLOT(VT_GLES_CONTEXT, 0x060), 0x188384808UL, my_compile_shader);
 		say("hakios: the shader compiler of CoreAnimation is %s\n", orig_compile_shader ? "watched" : "NOT watched");
 		watch_for_faults();
 		if (scion_boot_arg_is("glsb3", "1")) {
@@ -717,7 +717,7 @@ brightness_fixes(void)
 	Method method = cls ? class_getInstanceMethod(cls, sel_registerName("waitForALSArrival")) : NULL;
 	IMP original = method ? method_getImplementation(method) : NULL;
 
-	if (original == NULL || (uintptr_t)original != 0x1af043734UL + slide) {
+	if (original == NULL || (uintptr_t)original != 0x1aefb7734UL + slide) {
 		say("hakios: -[BLControl waitForALSArrival]: found %#lx, not what was expected; left alone\n",
 		    original ? (uintptr_t)original - slide : 0);
 		return;
