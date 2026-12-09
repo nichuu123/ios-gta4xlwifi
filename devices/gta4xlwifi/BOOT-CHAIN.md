@@ -574,3 +574,15 @@ volume, so the files must be inside the image, not only on the computer). `userl
 
 All four come from an S620 device's Android `/vendor/etc/wifi` (the A51's, for example). They are the vendor's and never
 go into this repository.
+
+## The small image must be built with ALONE=1 (9 December 2026)
+
+`userland/build.sh` with no options leaves out `/sbin/launchd`; that program exists only in the `ALONE=1` build, where
+it is our `init` (`build.sh`: "ALONE=1: the kernel starts this image's /sbin/launchd as process 1 (rd=md0)"). A rebuild
+without it booted the kernel and then panicked:
+
+    load_init_program: attempting to load /sbin/launchd
+    panic(cpu 3 caller 0xfffffff0077f8414): Process 1 exec of /sbin/launchd failed, errno 2 @kern_exec.c:6960
+
+The image for this tablet is therefore built as `ALONE=1 ./build.sh`, and the ESP from it. The four radio files are in
+it (`build.sh: fw/: 4 files`), so the driver's "missing" lines are gone.
