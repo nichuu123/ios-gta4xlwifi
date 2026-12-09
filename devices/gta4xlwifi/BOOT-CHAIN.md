@@ -809,3 +809,26 @@ S620 firmware stays up; with them on (`356ce47c…`) it asserted four times. The
 The log ring is the first suspect: it is the only one whose indices the host advances for a producer that writes all the
 time, and its index words sit far from the ring. Next boot: `a51wifi_aux=8` (only that ring) against
 `a51wifi_aux=1` (only the to-AP ring).
+
+## The firmware's log-ring drain is what kills it (9 December 2026)
+
+ESP `0a595370…` (kernel `ga35c05b8`, `a51wifi=8 a51wifi_trace=1 a51wifi_aux=8`: only the log ring drained) was written
+from recovery, read back with the same SHA-256 and booted. Log: `/tmp/log29.txt`, six `radio recovery` lines, the same
+`validated firmware panic` ~30 s after `service: the radio is Darwin's Wi-Fi (en0)`, `tx 0 rx 0`, with `2007` again the
+only signal sent.
+
+Evidence, all three runs of the same driver with different drain sets:
+
+| command line | drains on | firmware |
+| --- | --- | --- |
+| `a51wifi_aux=0` (`f68c9617`) | none | **alive** for minutes, zero recovery lines |
+| `a51wifi_aux=8` (`0a595370`) | the log ring at `0x5000`, index `0x9000` | **panics**, 3 of 3 restarts |
+| no `a51wifi_aux` (`356ce47c`) | all four | panics |
+
+So the drain of the firmware's log ring — the host moving the read index at `0x9000` and ringing INTGR1 bit 4 — is what
+the firmware asserts on. The other three drains are not implicated by this pair of runs; they are not proven innocent
+one by one either.
+
+The default is now `wifi_aux_mask = 0x7`: the to-AP ring and the two aux rings drained, the log ring not. Its interrupt
+is still cleared with INTCR0 each pass, which every run that lived did. Prepared for the tablet: `build/esp-aux7.img`,
+`79a3a891…`, `a51wifi=8 a51wifi_trace=1` with that default — not written yet.

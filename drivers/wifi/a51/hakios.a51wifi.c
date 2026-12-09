@@ -152,11 +152,15 @@ static bool wifi_begun;
 static uint32_t svc_trace;                      /* a51wifi_trace=1: a line for each signal the service sends */
 /*
  * a51wifi_aux=N: which shared-memory rings the service loop drains (bit 0 the HIP to-AP ring, 1 the 0x1000 aux ring,
- * 2 the 0x3000 aux ring, 3 the firmware's log ring at 0x5000). All of them unless the boot-arg says otherwise. The
- * =8 run panics the firmware with no signal sent after MLME-ADD-VIF.req (2007); the =6 run, which never drains
- * these, does not, so one of these four drains is the first thing to take away.
+ * 2 the 0x3000 aux ring, 3 the firmware's log ring at 0x5000).
+ *
+ * The log ring is off by default, and the reason is on the tablet: a51wifi=8 with all four drains on asserted the S620
+ * firmware about 30 s after the service started, four times (tx 0 rx 0, only MLME-ADD-VIF.req ever sent); with only
+ * that drain on (a51wifi_aux=8) it asserted the same way; with none of them (a51wifi_aux=0) it ran for minutes. The
+ * other three are not implicated, so they stay on and the ring that kills it stays off until its index handling is
+ * worked out. Its interrupt is still cleared each pass (INTCR0), which no run died of.
  */
-static uint32_t wifi_aux_mask = 0xf;
+static uint32_t wifi_aux_mask = 0x7;
 static unsigned wifi_restarts;
 static uint32_t wifi_steps;
 static char wifi_state[256] = "";
