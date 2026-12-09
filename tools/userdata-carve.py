@@ -38,6 +38,11 @@ What this writes, into DIR: gpt-head.new and gpt-tail.new (the same 8 blocks, wi
 and it prints the f2fs size to shrink to and the dd commands that put the two on the phone. It
 refuses unless the old table checks out, userdata is the last partition, and no f2fs segment
 past the new end holds a single valid block.
+
+Some tables leave a few blocks between the end of userdata and the last usable block of the unit
+(the Galaxy Tab S6 Lite: 1275). Without --wipe that is refused, because a shrunk f2fs cannot be
+made to reach past userdata's own entry; with --wipe the new partition simply ends where userdata
+did and the free blocks stay free.
 """
 import re
 import struct
@@ -137,8 +142,11 @@ def main():
     if len(ud) != 1:
         sys.exit('userdata-carve.py: not exactly one partition named userdata')
     u = ud[0]
-    if any(entries[i]['last'] > entries[u]['last'] for i in used) or entries[u]['last'] != ph['last_usable']:
-        sys.exit('userdata-carve.py: userdata is not the last partition, reaching to the end of the unit')
+    if any(entries[i]['last'] > entries[u]['last'] for i in used):
+        sys.exit('userdata-carve.py: userdata is not the last partition')
+    if entries[u]['last'] != ph['last_usable'] and not wipe:
+        sys.exit('userdata-carve.py: userdata ends before the last usable block of the unit; --wipe can make the '
+                 'partition at the end of userdata all the same')
     if any(e['name'] == name for e in entries):
         sys.exit(f'userdata-carve.py: there is a partition named {name} already')
     free = [i for i, e in enumerate(entries) if e['type'].int == 0]
@@ -147,7 +155,7 @@ def main():
     slot = free[0]
 
     if wipe:
-        new_first = (ph['last_usable'] + 1 - gib * 2**30 // BS) // 512 * 512
+        new_first = (entries[u]['last'] + 1 - gib * 2**30 // BS) // 512 * 512
         if new_first <= entries[u]['first'] + 256 * 2**20 // BS:
             sys.exit(f'userdata-carve.py: {gib} GiB leaves userdata less than 256 MB')
         part_end = new_first
@@ -155,7 +163,7 @@ def main():
               f'({(part_end - entries[u]["first"]) * BS / 2**30:.2f} GiB), to be made again (fastboot -w): its data goes')
     else:
         part_end, new_first = carve_f2fs(d, gib, entries, u, name)
-    new_last = ph['last_usable']
+    new_last = ph['last_usable'] if entries[u]['last'] == ph['last_usable'] else entries[u]['last']
     print(f'{name}: lba {new_first}..{new_last} ({(new_last - new_first + 1) * BS / 2**30:.3f} GiB), '
           f'entry {slot} (sda{slot + 1} under Android), type APFS container')
     make_table(d, head, tail, disk, ph, bh, entries, u, slot, name, new_first, new_last, part_end, wipe)

@@ -173,3 +173,66 @@ Second fault fixed: the return stubs executed `msr PAN, #0` / `msr UAO, #0`, whi
 on a Cortex-A53/A73 (ARMv8.0), so the return after a panic faulted again with
 `Undefined kernel instruction: pc=0xa1002004 instr=d500409f`. They now check
 ID_AA64MMFR1/2 first (`cpu_has_pan`, `cpu_has_uao`).
+
+## iOS runs on the tablet (9 December 2026)
+
+With a SYSTEM partition on the flash, `system.apfs` as the root and process 1 handed to Apple's
+launchd, the tablet ran iOS to the window server. The evidence is the loader's live log over USB
+(`fastboot oem log` + `get_staged`, 221,368 bytes):
+
+    -- the system image on /dev/ufs_SYSTEM as the root --
+    [ ok ] mount the system image read only
+    [ ok ] the system image is the root, this image on /redwood
+    Darwin 22.5.0 iPhone10,3
+    memory 2016 MB, page size 16384, 1 cpu
+    ...
+    backboardd[16:209] [Display] StartWindowServer: initial screen size:{1125, 1875} scale:3
+    backboardd[16:209] [Display] StartWindowServer: main display info:...LCD 1125x1875>
+    backboardd[16:209] [Common]       window server ready in 6.55791s. overall 9.25689s
+    hakios: window server hooks installed
+
+`IOMobileFramebufferCreateDisplayList: All Display Instances enumerated successfully - FB Count = 1`,
+and SpringBoard's own hooks report the status bar, activation, battery and the lock screen. No
+panic. The framebuffer is the one the firmware left on the panel
+(`initialize_screen: b=CA000000, w=000004B0, h=000007D0, r=000012C0`), 1200x2000 at 3x.
+
+### The table the tablet really has
+
+This phone's GPT is in **4 KiB blocks**: the header is in block 1 (byte 4096) and the table in
+blocks 2..5, so a read of 512-byte block 1 finds zeros. 32 entries, `userdata` last, ending 1275
+blocks short of the last usable block -- which `tools/userdata-carve.py` used to refuse (it wanted
+userdata to reach the end). It takes that table now, in `--wipe` mode: the new partition ends where
+userdata did and the 1275 blocks stay free. Two entries change and nothing else:
+
+| entry | was | now |
+| --- | --- | --- |
+| 32 `userdata` | lba 1931008..15614719 | lba 1931008..14828031 (49.20 GiB) |
+| 33 `SYSTEM` | -- | lba 14828032..15614719 (3.001 GiB), type APFS container |
+
+Both copies were sealed (table CRC then header CRC), written (table before header, primary then
+backup) and read back byte for byte. The originals of both copies are kept in
+`~/gta4xlwifi-backups/gpt/`. Under Android's kernel the new entry is `sda33`.
+
+`system.apfs` (2,638,110,720 B) was streamed into the unit at 512-byte LBA 14828032 (57,922 MiB,
+`dd bs=1M seek=57922`) and read back: SHA-256 `81bdc6fb346c7906e0267674e84e37ed50363ac5244ff7fda6ba21eb7838bb26`, equal.
+
+`root.apfs` is now the ALONE build (`ALONE=1 RC=rc.launchd userland/build.sh`): init is its
+`/sbin/launchd`, and its `etc/rc` is `exec /sbin/launchd.darwin`, which exists on the system
+volume. Payload command line:
+
+    bootcpu=1 cpus=4 ufs=2 wifi=1 early_log=1 usb_log=1 rd=md0 system_apfs=ufs_SYSTEM
+    loader_return_after=120 -v
+
+### What is still open
+
+- **Only one CPU.** `hw.ncpu: 1` with `cpus=4`: the other three cores do not come up yet.
+- **The panel is the firmware's framebuffer.** DEcon is not a driver yet, so nothing of the port
+owns the display; the window server draws into the address the bootloader left scanning out.
+- **Touch, Wi-Fi, audio** are the same list as before: Himax HX83102E on SPI `0x13900000`, SLSI
+  Wi-Fi at `0x119c0000`, RT5665/TAS2562.
+- **Reading the framebuffer through `oem peek` wedges the loader.** A peek of `0xca000000` left
+  the device enumerated in `fastboot devices` but answering nothing; a power cycle is needed to
+  get the cable back. The log above was taken before that, so a screenshot this way is not yet a
+  reliable check -- do it from a driver, or one 4 KB peek at a time.
+- A JB image and a data volume on the flash are still the S9's (`root_apfs=`, `var_hfs=`); this
+  tablet boots the system image alone, from RAM, with `/private/var` in memory.
