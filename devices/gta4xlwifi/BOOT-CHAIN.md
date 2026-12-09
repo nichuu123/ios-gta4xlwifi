@@ -784,3 +784,28 @@ each pass, `wifi_aux_service()` (four shared-memory rings: the HIP to-AP ring, `
 
 `a51wifi_aux=N` now picks the drains by bit (0 to-AP, 1 `0x1000`, 2 `0x3000`, 3 the log ring; all on by default).
 Prepared: `build/esp-aux0.img`, `f68c9617…`, `a51wifi=8 a51wifi_trace=1 a51wifi_aux=0` — not written to the tablet.
+
+## The drains are the killer: a51wifi_aux=0 keeps the firmware alive (9 December 2026)
+
+ESP `f68c9617…` (kernel `ge4648a0c-dirty`, `a51wifi=8 a51wifi_trace=1 a51wifi_aux=0`) was written from recovery, read
+back with the same SHA-256 and booted. Log: `/tmp/log28.txt` (62,636 bytes, taken while the kernel ran):
+
+    Darwin 22.5.0 iPad7,5
+    === 38 checks, 0 failed ===
+    a51wifi: step 5: MLME-ADD-VIF.cfm: vif 1, result 0 (SUCCESS)
+    a51wifi: service: the radio is Darwin's Wi-Fi (en0); headroom 248, tailroom 26
+    (and no further line, minutes later)
+
+**Zero `radio recovery` lines.** With the service loop running and the four shared-memory drains switched off, the
+S620 firmware stays up; with them on (`356ce47c…`) it asserted four times. The kill is in one of:
+
+| bit | ring | what the host does |
+| --- | --- | --- |
+| 1 | `MX_TOAP_RING` | reads the HIP to-AP ring, moves its read index, rings INTGR1 bit 1 |
+| 2 | `0x1000` (64 blocks of 4 bytes) | reads, moves the index at `0x1800`, rings bit 3 |
+| 4 | `0x3000` | reads, moves the index at `0x3800`, rings bit 1 |
+| 8 | `0x5000` (4096 words), index `0x9000` | the firmware's log ring; the host moves the read index and rings bit 4 |
+
+The log ring is the first suspect: it is the only one whose indices the host advances for a producer that writes all the
+time, and its index words sit far from the ring. Next boot: `a51wifi_aux=8` (only that ring) against
+`a51wifi_aux=1` (only the to-AP ring).
