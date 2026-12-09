@@ -716,35 +716,53 @@ describe_display(id display, unsigned index)
 	}
 }
 
+/*
+ * A thread, not dispatch_after: blocks queued on the main queue from this library's constructor
+ * never ran (two builds, no line from them), while a swap did and fps_log counted it.
+ */
+static void *
+wsvt_thread(void *context __unused)
+{
+	struct timespec pause = { 9, 0 };
+	Class server_class;
+	id server, displays;
+	unsigned long count = 0, i;
+
+	nanosleep(&pause, NULL);
+	server_class = objc_getClass("CAWindowServer");
+	if (server_class == Nil) {
+		say("hakios: wsvt: no CAWindowServer in this process\n");
+		return NULL;
+	}
+	server = ((id (*)(id, SEL))objc_msgSend)((id)server_class, sel_registerName("serverIfRunning"));
+	if (server == nil) {
+		say("hakios: wsvt: no window server running after 9 s\n");
+		return NULL;
+	}
+	displays = ((id (*)(id, SEL))objc_msgSend)(server, sel_registerName("displays"));
+	if (displays != nil) {
+		count = ((unsigned long (*)(id, SEL))objc_msgSend)(displays, sel_registerName("count"));
+	}
+	say("hakios: wsvt: window server %s, %lu displays\n", object_getClassName(server), count);
+	for (i = 0; i < count && i < 4; i++) {
+		id display = ((id (*)(id, SEL, unsigned long))objc_msgSend)(displays,
+		    sel_registerName("objectAtIndex:"), i);
+
+		describe_display(display, (unsigned)i);
+	}
+	return NULL;
+}
+
 static void
 watch_window_server_vptrs(void)
 {
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-		Class server_class = objc_getClass("CAWindowServer");
-		id server, displays;
-		unsigned long count = 0, i;
+	pthread_t thread;
 
-		if (server_class == Nil) {
-			say("hakios: wsvt: no CAWindowServer in this process\n");
-			return;
-		}
-		server = ((id (*)(id, SEL))objc_msgSend)((id)server_class, sel_registerName("serverIfRunning"));
-		if (server == nil) {
-			say("hakios: wsvt: no window server running yet\n");
-			return;
-		}
-		displays = ((id (*)(id, SEL))objc_msgSend)(server, sel_registerName("displays"));
-		if (displays != nil) {
-			count = ((unsigned long (*)(id, SEL))objc_msgSend)(displays, sel_registerName("count"));
-		}
-		say("hakios: wsvt: window server %s, %lu displays\n", object_getClassName(server), count);
-		for (i = 0; i < count && i < 4; i++) {
-			id display = ((id (*)(id, SEL, unsigned long))objc_msgSend)(displays,
-			    sel_registerName("objectAtIndex:"), i);
-
-			describe_display(display, (unsigned)i);
-		}
-	});
+	if (pthread_create(&thread, NULL, wsvt_thread, NULL) != 0) {
+		say("hakios: wsvt: no thread for the window server's tables\n");
+		return;
+	}
+	pthread_detach(thread);
 }
 
 static void
@@ -2098,7 +2116,8 @@ hakios_init(void)
 		}
 		opengl_es();
 		window_server_fixes();
-		if (scion_boot_arg_is_in(arguments, "wsvt", "1")) {
+		if (strstr(arguments, "wsvt=1") != NULL || scion_boot_arg_is_in(arguments, "wsvt", "1")) {
+			say("hakios: wsvt: armed (the boot line has wsvt)\n");
 			watch_window_server_vptrs();
 		}
 		/*
