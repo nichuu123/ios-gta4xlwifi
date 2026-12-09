@@ -23,9 +23,10 @@
  *        iOS sets reaches it, and `panel_br=N` (0-255) sets it at start.
  *
  * Sources, all read for this port:
- *   - the A51 port (AnkitChoudhary-1/Hakios-Galaxy-A515F, MIT), drivers/display/ExynosDECON.h/.cpp: the 9611
- *     DECON-F register offsets and the window-0 fields (VIDCON0/WINCON0/VIDOSD0x/VIDW00ADD0B0/ADD1B0/ADD2/SHADOWCON/
- *     UPDATE);
+ *   - the A51 port (AnkitChoudhary-1/Hakios-Galaxy-A515F, MIT), drivers/display/ExynosDECON.h/.cpp: the offsets that port
+ *     uses for this family (VIDCON0/WINCON0/VIDOSD0x/VIDW00ADD0B0/ADD1B0/ADD2/SHADOWCON/UPDATE). **They are not this
+ *     block's map**: read here, 0x0a0 holds 0x07d004b0 (1200 | 2000 << 16, a size) and every window control word reads
+ *     0, so the driver says the words it reads raw and writes none of them. Finding the real map is the work left;
  *   - Samsung's GPL DPU20 driver for gta4xl (refs/kernel-gta4xl): the panel file above for the brightness packet, and
  *     cal_9610/regs-dsim.h for the DSIM status registers;
  *   - this port's own Galaxy S9 panel driver (hakios.s6e3ha8.c): the DSIM packet FIFO protocol (PKTHDR 0x58,
@@ -216,34 +217,45 @@ report(void)
 	uint32_t add2 = drd(DECON_VIDW00ADD2), tcon2 = drd(DECON_VIDTCON2);
 	uint32_t link0 = srd(DSIM_LINK_STATUS0), link1 = srd(DSIM_LINK_STATUS1);
 	uint32_t link3 = srd(DSIM_LINK_STATUS3), dphy = srd(DSIM_DPHY_STATUS), resol = srd(DSIM_RESOL);
-	uint32_t bytes = end > start ? end - start : 0;
 	uint32_t shown_h = RESOL_HGET(resol), shown_v = RESOL_VGET(resol);
 
 	hakios_tl("decon: DECON-F %lx DSIM0 %lx\n", (uint64_t)EXYNOS_DECON_PA, (uint64_t)EXYNOS_DSIM0_PA);
-	hakios_tl("decon: VIDCON0 %x (video output %s), WINCON0 %x (window 0 %s)\n", vidcon0,
-	    (vidcon0 & VIDCON0_ENVID) ? "on" : "off", wincon0, (wincon0 & WINCON0_ENWIN) ? "on" : "off");
-	hakios_tl("decon: window 0 scans %x bytes from %x (VIDOSD0A %x, B %x, C %x; ADD2 %x)\n", bytes, start,
-	    drd(DECON_VIDOSD0A), drd(DECON_VIDOSD0B), drd(DECON_VIDOSD0C), add2);
+	hakios_tl("decon: VIDCON0 %x (video output %s); the A51's window-0 control offset (%x) reads %x\n", vidcon0,
+	    (vidcon0 & VIDCON0_ENVID) ? "on" : "off", (uint32_t)DECON_WINCON0, wincon0);
+	hakios_tl("decon: read raw at the A51's offsets: start %x, end %x, ADD2 %x, OSD0A %x, OSD0B %x, OSD0C %x\n", start,
+	    end, add2, drd(DECON_VIDOSD0A), drd(DECON_VIDOSD0B), drd(DECON_VIDOSD0C));
 	hakios_tl("decon: frame count %u; VIDTCON0-2 %x %x %x; SHADOWCON %x\n", drd(DECON_FRAME_COUNT),
 	    drd(DECON_VIDTCON0), drd(DECON_VIDTCON1), tcon2, drd(DECON_SHADOWCON));
 	hakios_tl("decon: DSIM LINK0 %x (video mode %s), LINK1 %x, LINK3 %x (PLL %s), DPHY %x, RESOL %x (%u x %u)\n",
 	    link0, (link0 & VIDEO_MODE_STATUS) ? "running" : "not running", link1, link3,
 	    (link3 & PLL_STABLE) ? "stable" : "NOT stable", dphy, resol, shown_h, shown_v);
 	/*
-	 * The check that matters: the boot loader's picture is what the panel is being sent. 1200 x 2000 at 4 bytes a
-	 * pixel is 9,600,000 bytes, and the loader said the buffer is at 0xca000000.
+	 * The window words above are read at the A51's offsets. On THIS controller they are not window registers: 0x0a0
+	 * reads 0x07d004b0, which is 1200 | 2000 << 16 -- a size, the panel's own -- and not any buffer address. So the
+	 * A51's map is not this block's map, and this driver does not claim it is: the words are said raw, and the one
+	 * thing looked for is where a buffer address lives at all.
 	 */
-	if (bytes == PANEL_BYTES) {
-		hakios_tl("decon: the window's %u bytes are %d x %d at 4 bytes a pixel: the panel's own size\n", bytes,
-		    PANEL_WIDTH, PANEL_HEIGHT);
-	} else {
-		hakios_tl("decon: the window's %u bytes are not %d x %d x 4 (%u); the geometry is not this panel's\n", bytes,
-		    PANEL_WIDTH, PANEL_HEIGHT, PANEL_BYTES);
+	hakios_tl("decon: the A51's window offsets hold %x %x %x %x %x %x: 0x7d004b0 is 1200 | 2000 << 16, a size word, "
+	    "not an address -- the A51's map is not this controller's\n", start, end, add2, drd(DECON_VIDOSD0A),
+	    drd(DECON_VIDOSD0B), drd(DECON_VIDOSD0C));
+
+	/* where the size word repeats: each copy is a candidate place for a window's own registers */
+	{
+		uint32_t found = 0;
+		char where[160] = { 0 };
+
+		for (uint32_t off = 0; off < 0x1000; off += 4) {
+			if (drd(off) == 0x07d004b0u && found < 12) {
+				size_t at = strlen(where);
+
+				snprintf(where + at, sizeof(where) - at, " %03x", off);
+				found++;
+			}
+		}
+		hakios_tl("decon: the size word 7d004b0 appears %u time(s) in 0..fff:%s\n", found, found ? where : " none");
 	}
 	/*
-	 * decon_dump=1: every register in the first 0x100 bytes, and the frame address region, as words. The offsets above
-	 * are the A51's map for this SoC; this dump is how the map of THIS board's controller gets checked against the
-	 * silicon (the boot loader's own framebuffer address, 0xca000000, has to be somewhere in it).
+	 * decon_dump=1: the whole block as words, for a map that matches the silicon instead of the A51's.
 	 */
 	{
 		uint32_t dump = 0;
@@ -292,11 +304,21 @@ dec_9611_init(void)
 	decon_on = true;
 	report();
 	if (PE_parse_boot_argn("decon_fb", &fb, sizeof(fb)) && fb != 0) {
-		/* another buffer: window 0's start and end, then the shadow update the controller takes them on */
-		dwr(DECON_VIDW00ADD0B0, fb);
-		dwr(DECON_VIDW00ADD1B0, fb + PANEL_BYTES);
-		dwr(DECON_UPDATE, 1);
-		hakios_tl("decon: window 0 now scans from %x (asked for); it read back %x\n", fb, drd(DECON_VIDW00ADD0B0));
+		/*
+		 * decon_fb=ADDR: look for that address in the block, and write nothing. The window offsets are not this
+		 * controller's (0x0a0 holds a size word), so writing an address at them would be a guess at a register that
+		 * may be someone else's; a wrong write there is a black screen, and the screen is the owner's to keep.
+		 */
+		uint32_t hits = 0;
+
+		for (uint32_t off = 0; off < 0x1000; off += 4) {
+			if (drd(off) == fb) {
+				hakios_tl("decon: the address %x is in the block at %03x (%08x)\n", fb, off, drd(off));
+				hits++;
+			}
+		}
+		hakios_tl("decon: the address %x %s in DECON-F (0..fff); nothing was written\n", fb,
+		    hits ? "appears" : "does NOT appear");
 	}
 	if (hakios_panel_register("HX83102E", panel_set) == 0) {
 		hakios_tl("decon: the panel's brightness is this driver's (DCS 0x51 over DSIM0)\n");

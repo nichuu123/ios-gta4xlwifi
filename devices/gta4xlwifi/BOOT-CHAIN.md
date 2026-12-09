@@ -900,3 +900,28 @@ With the attributes fix in (ESP `0aa9aca4…`, loader `b7ea958d…`) the same th
 `boot.log: cannot be opened (8000000000000002)`. So `EFI_FILE_ARCHIVE` on the create is not the whole story: this
 firmware refuses the create itself. The loader now asks once more in the root (`\boot.log`), and says the two statuses
 **once per boot** instead of three times, and the raw log at 63 MiB keeps being written (`raw log: wrote … (0, flush 0)`).
+
+## The display report corrected, and a brightness packet sent (9 December 2026)
+
+The first report of this driver was wrong in one claim and it is fixed: `0x0a0` reads `0x07d004b0`, which is
+`1200 | 2000 << 16` — a **size**, not a buffer address — so the A51's offsets are not this controller's map. The driver
+now says the words it reads raw, names that size word as a size, lists every place it appears (`0a0 120 200`) and
+claims no mapping. `decon_fb=ADDR` no longer writes anything: it looks for the address in the block and says whether it
+is there. A blind write at an offset that is not the address register is a black screen, and the screen is the owner's.
+
+Booted as ESP `b4912d83…` (`decon=1 decon_fb=ca000000 panel_br=128`, kernel `gfabb41af-dirty`); iPadOS came up
+(`Darwin 22.5.0 iPad7,5`, `=== 38 checks, 0 failed ===`), and the log (`/tmp/log32.txt`) says:
+
+    decon: VIDCON0 13 (video output on); the A51's window-0 control offset (20) reads 0
+    decon: read raw at the A51's offsets: start 7d004b0, end 0, ADD2 0, OSD0A 3011, OSD0B 110, OSD0C ffffffff
+    decon: DSIM LINK0 1000205 (video mode running), LINK3 1 (PLL stable), DPHY 7fc00, RESOL 7d004b0 (1200 x 2000)
+    decon: the size word 7d004b0 appears 3 time(s) in 0..fff: 0a0 120 200
+    decon: the address 306163 does NOT appear in DECON-F (0..fff); nothing was written
+    decon: brightness 128 sent: 152 nits (00 98)
+
+Two things to know about that run:
+- `decon_fb=ca000000` did not arrive as `0xca000000`: the boot-arg parser read it as `0x306163`, so the search looked
+  for the wrong value (`0xca000000` is not in the block anyway — that was read with `oem peek`). The next command line
+  has to give it as `decon_fb=0xca000000`.
+- The brightness packet went out: DCS `0x51`, payload `00 98` (152 nits for level 128). Whether the glass changed is
+  the owner's to say; the log only says the packet was taken by the DSIM's header FIFO.
