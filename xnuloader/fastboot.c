@@ -15,8 +15,123 @@
 
 static usb_device_protocol *USB;
 static int download_to_ramdisk;     /* set by "oem ramdisk" for the one download that follows */
+static int download_to_loader;      /* set by "oem loader" for the one download that follows */
+static int download_to_esp;         /* set by "oem esp" for the one download that follows */
 static uint8_t *usb_rx_buf, *usb_tx_buf;
 static int usb_connected;
+/*
+ * A loader image received over the cable ("oem loader" then "download:"): held here until "oem loader-write" puts it
+ * in place of the file the firmware started this one from. Lets the loader be updated over USB instead of recovery.
+ */
+#define LOADER_FILE_MAX (2u << 20)
+static uint8_t loader_file_buf[LOADER_FILE_MAX] __attribute__((aligned(64)));
+static uint64_t loader_file_len;
+static uint64_t esp_image_len;
+static void fb_reply(const char *code, const char *text);
+
+/*
+ * Write a whole ESP image received over the cable to the start of the userdata partition, where this firmware's ESP is.
+ * The file system path is tried first (oem loader); on a volume UEFI will not open for writing, this raw path is what
+ * lets the loader be replaced without recovery: the running loader is in memory, so overwriting its file is safe.
+ */
+static void
+esp_image_write(void)
+{
+	efi_block_io *bio = find_partition(u"userdata");
+	uint64_t bs, len, done = 0;
+	efi_status ws = 0;
+
+	if (bio == NULL || bio->media == NULL) {
+		fb_reply("FAIL", "no userdata partition");
+		return;
+	}
+	if (esp_image_len == 0) {
+		fb_reply("FAIL", "no image received (oem esp, download:)");
+		return;
+	}
+	bs = bio->media->block_size;
+	len = (esp_image_len + bs - 1) / bs * bs;
+	while (done < len) {
+		uint64_t chunk = len - done > (4u << 20) ? (4u << 20) : len - done;
+
+		chunk = (chunk + bs - 1) / bs * bs;
+		ws = bio->write_blocks(bio, bio->media->media_id, done / bs, chunk, (void *)(uintptr_t)(payload_base + done));
+		if (EFI_ERROR(ws)) {
+			break;
+		}
+		done += chunk;
+	}
+	bio->flush_blocks(bio);
+	print("esp: wrote %d of %d bytes to userdata (%x)\n", done, len, ws);
+	if (EFI_ERROR(ws) || done != len) {
+		fb_reply("FAIL", "the image was not written whole");
+		return;
+	}
+	{
+		static uint8_t verify[65536] __attribute__((aligned(64)));
+		efi_status rs = bio->read_blocks(bio, bio->media->media_id, 0, sizeof(verify), verify);
+		int same = !EFI_ERROR(rs) && memcmp(verify, (const void *)(uintptr_t)payload_base, sizeof(verify)) == 0;
+
+		print("esp: read back %s (%x)\n", EFI_ERROR(rs) ? "not tried" : same ? "the same" : "DIFFERENT", rs);
+		if (!same) {
+			fb_reply("FAIL", "the image read back different");
+			return;
+		}
+	}
+	fb_reply("OKAY", "");
+}
+
+/* Write loader_file_buf to the loader's own file on the volume it was started from. */
+static void
+loader_file_write(void)
+{
+	static const efi_guid image_guid = EFI_LOADED_IMAGE_GUID, fs_guid = EFI_SIMPLE_FILE_SYSTEM_GUID,
+	    info_guid = EFI_FILE_INFO_GUID;
+	static const char16 path[] = u"\\EFI\\BOOT\\BOOTAA64.EFI";
+	efi_loaded_image *image = NULL;
+	efi_simple_fs *fs = NULL;
+	efi_file *root = NULL, *file = NULL;
+	uint64_t len = loader_file_len;
+
+	if (len == 0) {
+		fb_reply("FAIL", "no loader received (oem loader, download:, then this)");
+		return;
+	}
+	if (EFI_ERROR(BS->handle_protocol(IMAGE, &image_guid, (void **)&image)) || image == NULL || image->device == NULL ||
+	    EFI_ERROR(BS->handle_protocol(image->device, &fs_guid, (void **)&fs)) || fs == NULL ||
+	    EFI_ERROR(fs->open_volume(fs, &root)) || root == NULL) {
+		fb_reply("FAIL", "the loader's volume is not available");
+		return;
+	}
+	/* 2: write, 4: create */
+	if (EFI_ERROR(root->open(root, &file, path, 2 | 4, 0)) || file == NULL) {
+		root->close(root);
+		fb_reply("FAIL", "\\EFI\\BOOT\\BOOTAA64.EFI cannot be opened");
+		return;
+	}
+	{
+		uint8_t info[512] __attribute__((aligned(8)));
+		uint64_t info_size = sizeof(info);
+
+		if (!EFI_ERROR(file->get_info(file, &info_guid, &info_size, info)) && info_size >= 24) {
+			*(uint64_t *)(info + EFI_FILE_INFO_FILE_SIZE_OFFSET) = len;
+			*(uint64_t *)(info + EFI_FILE_INFO_FILE_SIZE_OFFSET + 8) = len;
+			((void (*)(efi_file *, const efi_guid *, uint64_t, void *))file->set_info)(file, &info_guid, info_size, info);
+		}
+	}
+	((efi_status (*)(efi_file *, uint64_t))file->set_position)(file, 0);
+	efi_status wrote = ((efi_status (*)(efi_file *, uint64_t *, void *))file->write)(file, &len, loader_file_buf);
+	efi_status flushed = ((efi_status (*)(efi_file *))file->flush)(file);
+	file->close(file);
+	root->close(root);
+	print("loader: wrote %d of %d bytes to \\EFI\\BOOT\\BOOTAA64.EFI (%x, flush %x)\n", len, loader_file_len, wrote, flushed);
+	if (EFI_ERROR(wrote) || len != loader_file_len) {
+		fb_reply("FAIL", "the loader file was not written whole");
+	} else {
+		fb_reply("OKAY", "");
+	}
+}
+
 
 static const uint8_t usb_dev_desc[18] = { 18, 1, 0x10, 0x02, 0, 0, 0, 64, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
 static const uint8_t usb_ss_dev_desc[18] = { 18, 1, 0x00, 0x03, 0, 0, 0, 9, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
@@ -262,10 +377,14 @@ fb_command(char *cmd)
 			uint64_t total = parse_number(cmd + 9, 16), got = 0;
 			uint64_t limit = PAYLOAD_MAX_SIZE - 0x100000;
 			uint8_t *dest = (uint8_t *)payload_base;
-			int to_ramdisk = download_to_ramdisk;
+			int to_ramdisk = download_to_ramdisk, to_loader = download_to_loader;
 
 			download_to_ramdisk = 0;
-			if (to_ramdisk) {
+			download_to_loader = 0;
+			if (to_loader) {
+				limit = LOADER_FILE_MAX;
+				dest = loader_file_buf;
+			} else if (to_ramdisk) {
 				limit = win_size - RESIDENT_RD_OFFSET - RESIDENT_RD_RESERVE;
 				/* the answer to "download:" carries the size in 32 bits: a larger one would be answered as another size */
 				if (limit > 0xffffffffULL) {
@@ -283,7 +402,7 @@ fb_command(char *cmd)
 			 * is taken out when it arrives and put back at the end, so that a transfer that stops half-way
 			 * leaves something "oem run" refuses, not a mix of the new and the old.
 			 */
-			if (!to_ramdisk) {
+			if (!to_ramdisk && !to_loader) {
 				*(volatile uint32_t *)dest = 0;
 			}
 			uint32_t magic_held = 0;
@@ -301,7 +420,7 @@ fb_command(char *cmd)
 					r = (int64_t)want;
 				}
 				memcpy(dest + got, usb_rx_buf, (size_t)r);
-				if (!to_ramdisk && !magic_taken && got + (uint64_t)r >= 4) {
+				if (!to_ramdisk && !to_loader && !magic_taken && got + (uint64_t)r >= 4) {
 					magic_held = *(volatile uint32_t *)dest;
 					*(volatile uint32_t *)dest = 0;
 					magic_taken = 1;
@@ -315,6 +434,10 @@ fb_command(char *cmd)
 				}
 				if (to_ramdisk) {
 					resident_rd_size = total;
+				}
+				if (to_loader) {
+					loader_file_len = total;
+					print("loader: received %d bytes (oem loader-write puts it in place)\n", total);
 				}
 				fb_reply("OKAY", "");
 			} else {
@@ -388,9 +511,48 @@ fb_command(char *cmd)
 			/* the firmware's memory map into the log (then "oem log" and fetch it) */
 			print_memory_map();
 			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem peek ")) {
+			/*
+			 * "oem peek <hex addr> <hex len>": stage that much physical memory, to be fetched with
+			 * get_staged. Read-only, so it is allowed while a kernel runs: the state of a hung kernel
+			 * (its entry point, its loader slot, its stack) can be had over the cable.
+			 */
+			const char *arg = cmd + 9;
+			uint64_t addr, len;
+			if (arg[0] == '0' && (arg[1] == 'x' || arg[1] == 'X')) {
+				arg += 2;
+			}
+			addr = parse_number(arg, 16);
+			while (*arg != 0 && *arg != ' ') {
+				arg++;
+			}
+			while (*arg == ' ') {
+				arg++;
+			}
+			if (arg[0] == '0' && (arg[1] == 'x' || arg[1] == 'X')) {
+				arg += 2;
+			}
+			len = parse_number(arg, 16);
+			if (len == 0 || len > (1u << 20)) {
+				fb_reply("FAIL", "length 1..0x100000");
+				return;
+			}
+			staged_data = (const char *)(uintptr_t)addr;
+			staged_len = len;
+			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem loader-write")) {
+			loader_file_write();
+		} else if (starts_with(cmd, "oem loader")) {
+			/* the next download is a loader image; "oem loader-write" puts it in place */
+			download_to_loader = 1;
+			loader_file_len = 0;
+			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem log")) {
 			if (busy && running_live != NULL) {
 				compose_live_log(running_live, running_slide);
+			} else if (last_klog != NULL) {
+				/* a run has come back: what it said is kept behind the loader's log */
+				compose_logs(last_klog, last_klog_len);
 			} else {
 				compose_logs(NULL, 0);
 			}

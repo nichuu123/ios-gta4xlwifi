@@ -299,9 +299,12 @@ clean_dcache(uint64_t start, uint64_t end)
 	__asm__ volatile ("dsb sy");
 }
 
+#include "platform.h"
+static const struct platform *PLAT;
+static int exynos_page_map(uint64_t pa);  /* (wdt_exynos.c, below: the loader's log maps RAM it writes raw) */
+
 #include "log.c"
 #include "devicetree.c"
-#include "platform.h"
 #include "platforms/qemu_virt.c"
 #include "platforms/redwood.c"
 #include "platforms/starlte.c"
@@ -393,7 +396,6 @@ static struct platform platform_qemu_virt_gicv2;
  * (Samsung's sec_reboot.c, sec_reboot(); the offsets in include/linux/sec_ext.h): INFORM2 (+0x808) 0x12345678, a
  * restart and not a power-off; INFORM3 (+0x80C) 0x12345674, recovery. recovery=0 on the command line: back into BOOT.
  */
-static const struct platform *PLAT;      /* (the device found, below) */
 static int reset_to_recovery = 1;
 
 static void
@@ -1485,15 +1487,32 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 
 	/* Give the kernel the address of our return stub and the checkpoint to stop at. */
+	uint64_t *stub_slot = NULL;
 	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
 		if (*q == 0x545352444C554E58ULL /* "XNULDRST" */) {
 			q[1] = kernel_mpidr != this_mpidr ? (uint64_t)(uintptr_t)&other_cpu_return_stub :
 			    (uint64_t)(uintptr_t)&loader_return_stub;
 			q[2] = checkpoint;
 			q[3] = slide;
+			stub_slot = q;
 			print("return slot patched at %x, checkpoint %d\n", (uint64_t)(uintptr_t)q, checkpoint);
 			break;
 		}
+	}
+	if (stub_slot != NULL) {
+		/*
+		 * Read back what the kernel will see: the four words of its slot, and the first instructions at the entry
+		 * point (as physical addresses, the way the kernel reads them with its MMU and caches off).
+		 */
+		uint64_t entry_pa = entry_va + slide;
+		const uint32_t *in = (const uint32_t *)(uintptr_t)entry_pa;
+
+		__asm__ volatile ("dsb sy" ::: "memory");
+		print("return slot %x: %x %x %x %x; entry %x: %x %x %x %x\n",
+		    (uint64_t)(uintptr_t)stub_slot, stub_slot[0], stub_slot[1], stub_slot[2], stub_slot[3],
+		    entry_pa, in[0], in[1], in[2], in[3]);
+	} else {
+		print("return slot: \"XNULDRST\" is not in the kernel\n");
 	}
 
 	/* --- boot_args ------------------------------------------------------ */
@@ -2314,7 +2333,8 @@ load_payload_from_volume(void)
 	 * memory the firmware has not given to us must not be written.
 	 */
 	pages = PAYLOAD_MAX_SIZE / 0x1000;
-	if (EFI_ERROR(BS->allocate_pages(2 /* AllocateAddress */, 2 /* EfiLoaderData */, pages, &address))) {
+	efi_status at_fixed = BS->allocate_pages(AllocateAddress, EfiLoaderData, pages, &address);
+	if (EFI_ERROR(at_fixed)) {
 		/*
 		 * PAYLOAD_BASE is not free on every board: on the Galaxy S9 it is its CP window, on the Tab S6 Lite it is
 		 * inside the firmware's modem_if reservation. Ask UEFI for any 64 MiB instead and make that the payload's
@@ -2322,7 +2342,9 @@ load_payload_from_volume(void)
 		 * depends on where the payload sits.
 		 */
 		address = 0;
-		if (EFI_ERROR(BS->allocate_pages(1 /* AllocateAnyPages */, 2 /* EfiLoaderData */, pages, &address))) {
+		efi_status anywhere = BS->allocate_pages(AllocateAnyPages, EfiLoaderData, pages, &address);
+		if (EFI_ERROR(anywhere)) {
+			print("payload: 64 MiB refused: at %x %x, anywhere %x\n", PAYLOAD_BASE, at_fixed, anywhere);
 			volume_payload_note = "no 64 MiB of free memory could be had for the payload";
 			goto close;
 		}
@@ -2578,6 +2600,12 @@ efi_main(efi_handle image, efi_system_table *st)
 	IMAGE = image;
 
 	BS->set_watchdog_timer(0, 0, 0, NULL);
+	/*
+	 * A heartbeat on the ESP before anything else can fault. The screen is gone at the next restart and this board
+	 * has no logdump, no UART and no USB, so the one proof that the firmware reached the loader, and where it got
+	 * to, is this file: if it is not there after a boot, the loader did not run at all.
+	 */
+	print("loader: efi_main entered, image %x, payload base %x\n", (uint64_t)(uintptr_t)&__ImageBase, payload_base);
 	/* no payload in memory (nobody put one there): the volume this loader came from may have one, as a UEFI boot loader's does */
 	if (((const struct payload_header *)PAYLOAD_BASE)->magic != PAYLOAD_MAGIC) {
 		load_payload_from_volume();
@@ -2629,6 +2657,17 @@ efi_main(efi_handle image, efi_system_table *st)
 			ramfb_phone_screen();
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
+	/*
+	 * The platform is known: keep what the log has (the banner, the payload, the display) in the board's ramoops
+	 * before anything else can fault. This is a plain memory write, and the next recovery start shows it as
+	 * /sys/fs/pstore/dmesg-ramoops-0 -- the only channel this board has besides the screen.
+	 */
+	ram_log_base = PLAT->ram_log, ram_log_size = PLAT->ram_log_size;
+	ram_dump_base = PLAT->ram_dump, ram_dump_size = PLAT->ram_dump_size;
+	clear_ram_dump();
+	print_memory_map();     /* why a payload region could or could not be had */
+	compose_logs(NULL, 0);
+	write_ram_dump(staged_data, staged_len);
 	if (splash_wanted) {
 		splash_start();
 	}
@@ -2661,9 +2700,6 @@ efi_main(efi_handle image, efi_system_table *st)
 		print("platform %s: a GICv3 by its description, but this processor has no GICv3 registers\n", PLAT->name);
 	}
 	loader_gic_sysregs = PLAT->gic_cpu == 0;
-	ram_log_base = PLAT->ram_log, ram_log_size = PLAT->ram_log_size;
-	ram_dump_base = PLAT->ram_dump, ram_dump_size = PLAT->ram_dump_size;
-	clear_ram_dump();
 	print("platform %s, %s\n", PLAT->name, PLAT->gic_cpu != 0 ? "GICv2" : "GICv3");
 #if CHOOSER
 	if (PLAT == &platform_starlte) {       /* the Galaxy S9: its keys and its Android (chooser.c) */
@@ -2693,14 +2729,33 @@ efi_main(efi_handle image, efi_system_table *st)
 		payload_move();
 		have_payload = parse_payload(&pi, 0);
 	}
-	if (have_payload && pi.usb_mode && usb_start()) {
+	/* usb_log=1: boot normally, but keep the fastboot command channel up so the host can read the live kernel log */
+	int want_usb_log = 0;
+	for (const char *c = have_payload ? pi.cmdline : NULL; c != NULL && *c; c++) {
+		if (c != pi.cmdline && c[-1] != ' ') {
+			continue;
+		}
+		want_usb_log |= starts_with(c, "usb_log=1") && (c[9] == ' ' || c[9] == 0);
+	}
+	if (have_payload && (pi.usb_mode || want_usb_log) && usb_start()) {
 		flush_log();
-		usb_command_loop();
+		if (pi.usb_mode) {
+			usb_command_loop();
+		}
+		print("usb: live channel up: `fastboot oem log`, then `fastboot get_staged live.log`\n");
+		flush_log();
 	}
 
 	/* One-shot mode: run the kernel that came with the image, then reset. */
 	if (have_payload) {
 		run_kernel(0, 0);
+	}
+	/*
+	 * usb_log=1: after the run, stay here and serve the host (oem log / get_staged) instead of resetting: the result of a
+	 * run is then had over the cable, with no recovery boot in between.
+	 */
+	if (USB != NULL && want_usb_log) {
+		usb_command_loop();
 	}
 	reboot();
 	return 0;

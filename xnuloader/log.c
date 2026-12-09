@@ -1,11 +1,11 @@
 /* The run's log kept across a restart: a raw write to a GPT partition, on a phone only. */
 
+/* the block I/O of the GPT partition with this name, or NULL (a name is UTF-16, terminated) */
 static efi_block_io *
-find_log_partition(void)
+find_partition(const char16 *want)
 {
 	static const efi_guid part_guid = EFI_PARTITION_INFO_GUID;
 	static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
-	static const char16 want[] = LOG_PARTITION;
 	efi_handle *handles;
 	uint64_t count;
 
@@ -20,9 +20,12 @@ find_log_partition(void)
 		if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2) {
 			continue;
 		}
-		for (unsigned k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
+		for (unsigned k = 0;; k++) {
 			if (info->name[k] != want[k]) {
 				match = 0;
+				break;
+			}
+			if (want[k] == 0) {
 				break;
 			}
 		}
@@ -34,6 +37,12 @@ find_log_partition(void)
 	}
 	BS->free_pool(handles);
 	return NULL;
+}
+
+static efi_block_io *
+find_log_partition(void)
+{
+	return find_partition(LOG_PARTITION);
 }
 
 /*
@@ -83,6 +92,52 @@ compose_logs(const char *klog, uint64_t klog_len)
 		n += sizeof(end) - 1;
 	}
 	staged_len = n;
+}
+
+/*
+ * The log at a fixed place in the userdata partition, written raw: no file system, no file, nothing the firmware's
+ * FAT driver has to do. This board's firmware boots the loader but its FAT volume has never accepted the boot.log
+ * file (the volume is byte-identical after a run), and the screen is gone when the run ends; the raw blocks are what
+ * is left. 63 MiB into the partition is inside the 64 MiB ESP and past everything on it (about 15.5 MB of files), so
+ * the FAT driver's next allocation -- low clusters first -- does not reach it.
+ *
+ * Layout: "HAKIOSLG", a 32-bit length, then the log.
+ */
+#define RAW_LOG_OFFSET   (63ull << 20)
+#define RAW_LOG_SIZE     (1ull << 20)
+#define RAW_LOG_MAGIC    0x474C534F494B4148ull /* "HAKIOSLG" */
+
+static void
+raw_save_log(void)
+{
+	static const char16 part[] = u"userdata";
+	static uint8_t buf[RAW_LOG_SIZE] __attribute__((aligned(0x2000)));
+	efi_block_io *bio = find_partition(part);
+	uint64_t bs, len, n;
+
+	if (bio == NULL) {
+		print("raw log: no userdata BlockIo\n");
+		return;
+	}
+	if (bio->media == NULL || staged_len == 0) {
+		print("raw log: no media (%x) or no log (%x)\n", (uint64_t)(uintptr_t)bio->media, staged_len);
+		return;
+	}
+	bs = bio->media->block_size;
+	len = staged_len < RAW_LOG_SIZE - 16 ? staged_len : RAW_LOG_SIZE - 16;
+	if (bs == 0 || RAW_LOG_OFFSET + RAW_LOG_SIZE > (bio->media->last_block + 1) * bs ||
+	    RAW_LOG_OFFSET % bs != 0 || RAW_LOG_SIZE % bs != 0) {
+		print("raw log: layout refused (block %x, last %x)\n", bs, bio->media->last_block);
+		return;
+	}
+	memset(buf, 0, sizeof(buf));
+	*(uint64_t *)buf = RAW_LOG_MAGIC;
+	n = len;
+	memcpy(buf + 8, &n, 4);
+	memcpy(buf + 16, staged_data, len);
+	efi_status ws = bio->write_blocks(bio, bio->media->media_id, RAW_LOG_OFFSET / bs, RAW_LOG_SIZE, buf);
+	efi_status fs = bio->flush_blocks(bio);
+	print("raw log: wrote %d bytes at %d MiB (%x, flush %x)\n", len, (uint64_t)(RAW_LOG_OFFSET >> 20), ws, fs);
 }
 
 static int hc_list_is_uefis(void);
@@ -142,6 +197,19 @@ clear_ram_dump(void)
 	}
 }
 
+/* RAM the firmware may keep unmapped (a reserved region for the OS): mapped uncached before it is written raw */
+static void
+map_ram(uint64_t base, uint64_t size)
+{
+	static const efi_guid cpu_guid = EFI_CPU_ARCH_GUID;
+	efi_cpu_arch *cpu;
+
+	if (EFI_ERROR(BS->locate_protocol(&cpu_guid, NULL, (void **)&cpu)) || cpu->set_memory_attributes == NULL) {
+		return;
+	}
+	(void)cpu->set_memory_attributes(cpu, base & ~0xFFFull, (size + 0xFFF) & ~0xFFFull, EFI_MEMORY_UC);
+}
+
 static void
 write_ram_dump(const char *klog, uint64_t klog_len)
 {
@@ -155,16 +223,21 @@ write_ram_dump(const char *klog, uint64_t klog_len)
 	 * that way). Last run's record is taken away once, at the start (clear_ram_dump).
 	 */
 	if (ram_dump_base == 0 || ram_dump_size <= sizeof(*h) + sizeof(hdr) || klog == NULL || klog_len == 0) {
+		print("ramoops: not written (base %x size %x log %x len %x)\n", ram_dump_base, ram_dump_size,
+		    (uint64_t)(uintptr_t)klog, klog_len);
 		return;
 	}
 	room = ram_dump_size - sizeof(*h) - (sizeof(hdr) - 1);
 	n = klog_len < room ? klog_len : room;
+	map_ram(ram_dump_base, ram_dump_size);
 	memcpy(data, hdr, sizeof(hdr) - 1);
 	memcpy(data + sizeof(hdr) - 1, klog, n);
-	h->sig = 0x43474244;    /* "DBGC" */
+	h->sig = 0x43474244;    /* "DBGC": PERSISTENT_RAM_SIG, what persistent_ram_post_init compares against */
 	h->start = 0;
 	h->size = (uint32_t)(sizeof(hdr) - 1 + n);
 	clean_dcache(ram_dump_base, ram_dump_base + sizeof(*h) + h->size);
+	print("ramoops: wrote %x at %x: sig read back %x, size %x\n", (uint64_t)h->size, ram_dump_base, (uint64_t)h->sig,
+	    (uint64_t)h->size);
 }
 
 static void wdt_pet(void);
@@ -213,14 +286,79 @@ echo_kernel_log(const char *klog, uint64_t klog_len)
 	print("\n== END OF LOG ==\n");
 }
 
+/*
+ * The staged log as a file on the volume the loader was started from (\EFI\hakios\boot.log). A board with no log
+ * partition, no UART and no USB device has no other way to keep what a run printed: the screen is gone at the next
+ * restart. Rewritten at every flush, so the last one before a restart is what stays; the ESP is a few hundred KB and
+ * the file is only as big as the log.
+ */
+static void
+save_log_file(void)
+{
+	static const efi_guid image_guid = EFI_LOADED_IMAGE_GUID, fs_guid = EFI_SIMPLE_FILE_SYSTEM_GUID;
+	static const char16 path[] = u"\\EFI\\hakios\\boot.log";
+	efi_loaded_image *image = NULL;
+	efi_simple_fs *fs = NULL;
+	efi_file *root = NULL, *file = NULL;
+	uint64_t len = staged_len != 0 ? staged_len : log_len;
+
+	if (len == 0) {
+		return;
+	}
+	if (EFI_ERROR(BS->handle_protocol(IMAGE, &image_guid, (void **)&image)) || image == NULL || image->device == NULL ||
+	    EFI_ERROR(BS->handle_protocol(image->device, &fs_guid, (void **)&fs)) || fs == NULL) {
+		print("boot.log: the loader was not started from a volume with a file system\n");
+		return;
+	}
+	if (EFI_ERROR(fs->open_volume(fs, &root)) || root == NULL) {
+		print("boot.log: the volume cannot be opened\n");
+		return;
+	}
+	/* 2: write, 4: create */
+	efi_status opened = root->open(root, &file, path, 2 | 4, 0);
+	if (EFI_ERROR(opened) || file == NULL) {
+		print("boot.log: cannot be opened (%x)\n", opened);
+		root->close(root);
+		return;
+	}
+	/*
+	 * A shorter log must not leave the tail of a longer one behind: take the file's own info, put the new size in
+	 * it, and give it back (a write alone does not shorten a file).
+	 */
+	{
+		static const efi_guid info_guid = EFI_FILE_INFO_GUID;
+		uint8_t info[512] __attribute__((aligned(8)));
+		uint64_t info_size = sizeof(info);
+
+		if (!EFI_ERROR(file->get_info(file, &info_guid, &info_size, info)) && info_size >= 24) {
+			*(uint64_t *)(info + EFI_FILE_INFO_FILE_SIZE_OFFSET) = len;
+			*(uint64_t *)(info + EFI_FILE_INFO_FILE_SIZE_OFFSET + 8) = len; /* physical size */
+			((void (*)(efi_file *, const efi_guid *, uint64_t, void *))file->set_info)(
+			    file, &info_guid, info_size, info);
+		}
+	}
+	((efi_status (*)(efi_file *, uint64_t))file->set_position)(file, 0);
+	efi_status wrote = ((efi_status (*)(efi_file *, uint64_t *, void *))file->write)(file, &len, out_buf);
+	efi_status flushed = ((efi_status (*)(efi_file *))file->flush)(file);
+	file->close(file);
+	root->close(root);
+	print("boot.log: wrote %d bytes (%x, flush %x)\n", len, wrote, flushed);
+}
+
 static void
 write_logs_echo(const char *klog, uint64_t klog_len, int echo)
 {
 	efi_block_io *bio = find_log_partition();
 
 	compose_logs(klog, klog_len);
+	/*
+	 * The RAM record first: it is a plain memory write (no file system, no block I/O), so it survives a run whose
+	 * FAT or block path faults, and the next recovery start exposes it as /sys/fs/pstore/dmesg-ramoops-0.
+	 */
 	write_ram_log();
-	write_ram_dump(klog, klog_len);
+	write_ram_dump(staged_data, staged_len);
+	raw_save_log();
+	save_log_file();
 	if (bio == NULL) {
 		/* No log partition (QEMU, the S9): echo the returned kernel log on the console instead. */
 		if (klog != NULL && echo) {

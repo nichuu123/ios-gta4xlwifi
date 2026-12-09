@@ -169,6 +169,10 @@ exynos_wdt_start(const char *cmdline)
 	if (wdt == 0 || pmu == 0) {
 		return;
 	}
+	/* A board whose log lives on the ESP (boot_on_reset) restarts into BOOT unless asked otherwise. */
+	if (PLAT->boot_on_reset) {
+		reset_to_recovery = 0;
+	}
 	for (const char *c = cmdline; c != NULL && *c; c++) {
 		if (c != cmdline && c[-1] != ' ') {
 			continue;
@@ -176,11 +180,21 @@ exynos_wdt_start(const char *cmdline)
 		if (starts_with(c, "recovery=0") && (c[10] == 0 || c[10] == ' ')) {
 			reset_to_recovery = 0;
 		}
+		if (starts_with(c, "recovery=1") && (c[10] == 0 || c[10] == ' ')) {
+			reset_to_recovery = 1;
+		}
 		if (starts_with(c, "wdt=0") && (c[5] == 0 || c[5] == ' ')) {
 			wanted = 0;
 		}
 	}
-	/* first: a restart from here on goes to recovery, the watchdog's included */
+	/*
+	 * First clear what an earlier run left: the PMU keeps INFORM2/3 across a reset, and a value left there by a run
+	 * that asked for recovery would send this run's restart to recovery too, even though it asked for BOOT. Then a
+	 * restart from here on goes where reset_to_recovery says (the watchdog's included).
+	 */
+	exynos_wr(pmu + EXYNOS_PMU_INFORM2, 0);
+	exynos_wr(pmu + EXYNOS_PMU_INFORM3, 0);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	recovery_after_reset();
 	rst = exynos_rd(pmu + EXYNOS_PMU_RST_STAT);
 	print("watchdog: INFORM2 %x, INFORM3 %x: %s; the last reset: RST_STAT %x%s\n",

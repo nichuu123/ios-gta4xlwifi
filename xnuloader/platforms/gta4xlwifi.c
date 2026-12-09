@@ -27,6 +27,19 @@ static const struct platform platform_gta4xlwifi = {
 	.small_cores = 0x0f, .timer_hz = 26000000, .fb_base = 0xCA000000,
 	.ufs_hc = 0x13520000,
 	.recovery_pmu = 0x11860000, .pmu_swreset = 0x400, .data_part = "USERDATA",
+	/*
+	 * A restart comes back into BOOT, not recovery: there is no logdump and no USB, so the log that matters is the
+	 * one this run saves to the ESP, and a reset into recovery would need a person with the keys for every run.
+	 * recovery=1 on the command line asks for the old behaviour (INFORM3, S-Boot starts recovery).
+	 */
+	.boot_on_reset = 1,
+	/*
+	 * The tablet's own kernel (refs/kernel-gta4xl, fs/pstore/ram.c) lays ramoops out as dump (0x80000), console
+	 * (0x80000), ftrace (0x80000), pmsg (0x80000) at 0xf9d10000. The dump zone's stored signature is "DBGC" (the
+	 * kernel's argument 0 XOR PERSISTENT_RAM_SIG). The loader's log goes in the first 0x80000: after a run, the next
+	 * recovery start shows it as /sys/fs/pstore/dmesg-ramoops-0.
+	 */
+	.ram_dump = 0xF9D10000, .ram_dump_size = 0x80000,
 	.exynos_wdt = 0x10050000, .exynos_wdt_other = 0x10060000, .exynos_wdt_pmu_bit = 0,
 	.parked_cores = 0, .affinity_unreliable = 0,
 	/*

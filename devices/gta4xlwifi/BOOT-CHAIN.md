@@ -136,3 +136,21 @@ active-low level are the tablet's own DT (`gpa1-5` volume up, `gpa1-6` volume do
 
 Next, in this order: DECON-F as an A51-derived driver (its `VIDCON`/`WINCON` map, not the 9810's), the Himax HX83102E
 touch driver on SPI `0x13900000`, the A51's `UfsCal` for this board's PHY, then Mali/ACPM and the SLSI Wi-Fi.
+
+## First kernel boot on the tablet (9 December 2026)
+
+The loader reached the kernel, and the kernel ran. Evidence: the loader's live log over USB
+(`fastboot oem log` + `get_staged`), 19,213 bytes, ending at `cpu_start() cpu: 0` after
+`bsd_init`, `IOKit`, `MiniIOMobileFramebuffer` and `pe_arm_init_interrupts`.
+
+The blocker was `osfmk/arm64/hakios_start_checkpoint.h`: `LOADER_CHECKPOINT n` compared the
+slot's checkpoint word with `n` but never tested it for 0, so a normal boot (0) fell through and
+returned to the loader at checkpoint 1, and every requested checkpoint was skipped. Adding
+`cbz x10, 1f` fixed it; the kernel then ran `[c10][c11][c30]...[c19]` and into `bsd_init`.
+
+The kernel then waits for a root device: the payload had no ramdisk (`ramdisk 884274000..884273fff`,
+empty). Next: `ramdisk=userland/root.apfs` with `rd=md0`, plus `loader_return_after` so a waiting
+kernel hands control back.
+
+Also found: `fastboot stage` of a 19 MB payload wedges the loader's USB stack (no answer after
+the transfer starts); keep the staged payloads smaller, or write the ESP from recovery.

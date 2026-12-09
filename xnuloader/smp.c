@@ -22,6 +22,7 @@ static struct {
 } other_cpu_start __attribute__((aligned(64)));
 volatile uint64_t other_cpu_stage __attribute__((aligned(64)));  /* 1: that core has reached other_cpu_entry */
 volatile uint64_t other_cpu_done __attribute__((aligned(64)));   /* 1: the kernel is back (other_cpu_return_stub) */
+volatile uint64_t other_cpu_el __attribute__((aligned(64)));     /* CurrentEL as the firmware started that core (4: EL1, 8: EL2) */
 uint64_t psci_by_hvc __attribute__((aligned(64)));
 void other_cpu_entry(void);
 void other_cpu_return_stub(void);
@@ -32,6 +33,11 @@ __asm__ (
         ".globl other_cpu_entry\n"
         "other_cpu_entry:\n"                    /* x0 = &other_cpu_start; MMU and caches are off */
         "  msr daifset, #0xf\n"
+        /* Which EL the firmware started this core at: the kernel is for EL1. */
+        "  mrs x12, currentel\n"
+        "  adrp x9, other_cpu_el\n"
+        "  add  x9, x9, :lo12:other_cpu_el\n"
+        "  str x12, [x9]\n"
         /* until the kernel has vectors of its own, an exception must not go nowhere */
         "  adrp x9, other_cpu_vectors\n"
         "  add  x9, x9, :lo12:other_cpu_vectors\n"
@@ -52,8 +58,15 @@ __asm__ (
         "  add  x9, x9, :lo12:other_cpu_stage\n"
         "  mov x10, #1\n"
         "  str x10, [x9]\n"
-        "  ldp x9, x10, [x0]\n"
+        /* The context passed to PSCI in x0 is not relied on: the firmware does not always hand it over. */
+        "  adrp x9, other_cpu_start\n"
+        "  add  x9, x9, :lo12:other_cpu_start\n"
+        "  ldp x9, x10, [x9]\n"
         "  mov x0, x10\n"
+        "  adrp x10, other_cpu_stage\n"
+        "  add  x10, x10, :lo12:other_cpu_stage\n"
+        "  mov x11, #2\n"
+        "  str x11, [x10]\n"                    /* 2: entry and boot args read, the kernel is about to be entered */
         "  br x9\n"
         "other_cpu_fault:\n"                    /* as an early exception in the kernel: reason 1 */
         "  mrs x3, esr_el1\n"

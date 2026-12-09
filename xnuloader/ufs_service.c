@@ -1033,7 +1033,9 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		if (!arrived) {
 			flush_dcache((uint64_t)(uintptr_t)&other_cpu_stage, (uint64_t)(uintptr_t)&other_cpu_stage + 8);
 			arrived = other_cpu_stage != 0;
-			if (!arrived && seconds_since(started) >= START_SECONDS) {
+			if (arrived) {
+				print("core %x: arrived (stage %d), the kernel is entered\n", mpidr, other_cpu_stage);
+			} else if (seconds_since(started) >= START_SECONDS) {
 				status = OTHER_CPU_NOT_STARTED;
 			}
 		}
@@ -1108,6 +1110,11 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	}
 	running_live = NULL;
 	run_active = 0;
+	flush_dcache((uint64_t)(uintptr_t)&other_cpu_stage, (uint64_t)(uintptr_t)&other_cpu_stage + 8);
+	flush_dcache((uint64_t)(uintptr_t)&other_cpu_done, (uint64_t)(uintptr_t)&other_cpu_done + 8);
+	flush_dcache((uint64_t)(uintptr_t)&other_cpu_el, (uint64_t)(uintptr_t)&other_cpu_el + 8);
+	print("core %x: run over: stage %d, done %d, EL %d, status %d\n", mpidr, other_cpu_stage, other_cpu_done,
+	    other_cpu_el >> 2, (uint64_t)status);
 
 	if (watching_only) {
 		if (loader_gic_sysregs) {
