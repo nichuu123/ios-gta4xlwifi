@@ -63,6 +63,10 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define HAKIOS_GL "/redwood/lib/libhakios.gl.dylib"
 
 static uintptr_t slide;
+static int wsvt_on;                      /* wsvt=1: the window server's tables are to be printed */
+static int wshook_on;                    /* wshook=1: and the wrappers are installed on them */
+static void wsvt_scan(void);
+static int wsvt_scan_found(void);
 
 static void
 say(const char *format, ...)
@@ -77,7 +81,52 @@ say(const char *format, ...)
 	if (n > (int)sizeof(line) - 1) {
 		n = sizeof(line) - 1;
 	}
+	/*
+	 * The console, not fd 2: backboardd replaces its standard error after startup, so the lines of
+	 * the retry thread (and its reports from the timer) never reached the log, while the lines of
+	 * this library's constructor did.
+	 */
+	{
+		int fd = open("/dev/console", O_WRONLY | O_NONBLOCK);
+
+		if (fd >= 0) {
+			(void)write(fd, line, (size_t)n);
+			close(fd);
+			return;
+		}
+	}
 	write(2, line, (size_t)n);
+}
+
+/*
+ * One line for each table that misses, and a line every 500 with the count: a method that is called
+ * thousands of times (Siri prewarming its shaders, here) filled the USB log's ring with the same
+ * line and pushed everything else, including these reports, out of it.
+ */
+static uintptr_t said_slots[96];
+static int said_counts[96];
+static int said_n;
+
+static int
+said_before(uintptr_t slot, const char *what, uintptr_t found, uintptr_t expected)
+{
+	int i;
+
+	for (i = 0; i < said_n; i++) {
+		if (said_slots[i] == slot) {
+			if (++said_counts[i] % 500 == 0) {
+				say("hakios: %s: still %#lx, not %#lx (%d times)\n", what, found, expected,
+				    said_counts[i]);
+			}
+			return 1;
+		}
+	}
+	if (said_n < (int)(sizeof(said_slots) / sizeof(said_slots[0]))) {
+		said_slots[said_n] = slot;
+		said_counts[said_n] = 1;
+		said_n++;
+	}
+	return 0;
 }
 
 /* Replace one entry of a virtual table (unslid address `slot`) that must now hold `expected`. */
@@ -90,7 +139,9 @@ replace_virtual(const char *what, uintptr_t slot, uintptr_t expected, void *repl
 	void *original;
 
 	if (*entry != expected + slide) {
-		say("hakios: %s: found %#lx, expected %#lx; left alone\n", what, *entry - slide, expected);
+		if (!said_before(slot, what, *entry - slide, expected)) {
+			say("hakios: %s: found %#lx, expected %#lx; left alone\n", what, *entry - slide, expected);
+		}
 		return NULL;
 	}
 	/* the tables are in read-only memory shared by every process: get a private writable copy of the page */
@@ -622,12 +673,18 @@ static void
 my_detect_displays(id server, SEL selector)
 {
 	static int once;
+	static int scanned;
 
 	if (!once) {
 		once = 1;
 		keep_metal_from_core_animation();
 	}
 	orig_detect_displays(server, selector);
+	if (wsvt_on && !scanned) {
+		scanned = 1;
+		say("hakios: wsvt: the ObjC hook ran, scanning now\n");
+		wsvt_scan();
+	}
 }
 
 static void
@@ -682,66 +739,233 @@ readable_range(uintptr_t a, size_t n)
 	return addr <= a && a + n <= addr + size && (info.protection & VM_PROT_READ) != 0;
 }
 
+/* QuartzCore's own code and the cache's constant data, unslid. A C++ object's first word points at its
+ * table in the data, and that table's entries are QuartzCore's functions: two tests that an ObjC isa
+ * pointer (its word 0 is an ObjC class) does not pass. */
+#define QZ_TEXT_LO 0x188203000UL
+#define QZ_TEXT_HI 0x188550000UL
+#define CACHE_DATA_LO 0x1d5620000UL
+#define CACHE_DATA_HI 0x1e2bf4000UL
+
+static int
+in_quartzcore_text(uintptr_t a)
+{
+	uintptr_t masked = a & 0xFFFFFFFFFUL;     /* a chained pointer keeps its target in the low 36 bits */
+
+	return (a >= QZ_TEXT_LO + slide && a < QZ_TEXT_HI + slide) ||
+	    (masked >= QZ_TEXT_LO + slide && masked < QZ_TEXT_HI + slide);
+}
+
+/* How many of the table's first 64 entries are QuartzCore functions (0 if this is not a vtable). */
+static unsigned
+table_weight(uintptr_t vptr, unsigned *first_zero)
+{
+	unsigned i, n = 0;
+
+	for (i = 0; i < 64; i++) {
+		uintptr_t entry;
+
+		if (!readable_range(vptr + i * sizeof(uintptr_t), sizeof(uintptr_t))) {
+			break;
+		}
+		entry = ((uintptr_t *)vptr)[i];
+		if (in_quartzcore_text(entry)) {
+			n++;
+		} else if (n == 0 && first_zero != NULL) {
+			*first_zero = i;
+		}
+	}
+	return n;
+}
+
+/* The tables an object reaches in its first 0x200 bytes and the second level below them. */
+static unsigned
+collect_tables(id obj, uintptr_t *out, unsigned max)
+{
+	unsigned k, j, n = 0;
+
+	if (obj == nil || !readable_range((uintptr_t)obj, 0x200)) {
+		return 0;
+	}
+	for (k = 0; k < 0x200 / sizeof(uintptr_t) && n < max; k++) {
+		uintptr_t word = ((uintptr_t *)obj)[k];
+
+		if (word < 0x1000 || !readable_range(word, 0x100)) {
+			continue;
+		}
+		for (j = 0; j < 0x100 / sizeof(uintptr_t) && n < max; j++) {
+			uintptr_t vptr = ((uintptr_t *)word)[j];
+			unsigned weight, first_zero = 0;
+
+			if (vptr < CACHE_DATA_LO + slide || vptr >= CACHE_DATA_HI + slide ||
+			    (vptr & 7) != 0 || !readable_range(vptr, 8)) {
+				continue;
+			}
+			weight = table_weight(vptr, &first_zero);
+			if (weight < 4) {
+				continue;
+			}
+			out[n++] = vptr;
+		}
+	}
+	return n;
+}
+
+/*
+ * Install a wrapper on a table found at run time: the table is known by its shape (its entries are
+ * QuartzCore's code), so no expected value is needed. The old entry is returned to chain to.
+ */
+static void *
+install_virtual(const char *what, uintptr_t vptr, uintptr_t offset, void *replacement)
+{
+	uintptr_t *entry = (uintptr_t *)(vptr + offset);
+	vm_address_t page = (vm_address_t)entry & ~(vm_address_t)(vm_page_size - 1);
+	kern_return_t kr;
+	void *original;
+
+	kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+	    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+	if (kr != KERN_SUCCESS) {
+		say("hakios: %s: cannot write the table %#lx (%d)\n", what, (unsigned long)(vptr - slide), kr);
+		return NULL;
+	}
+	original = (void *)*entry;
+	*entry = (uintptr_t)replacement;
+	say("hakios: %s: table %#lx+%#lx, was %#lx%s\n", what, (unsigned long)(vptr - slide),
+	    (unsigned long)offset, (unsigned long)((uintptr_t)original - slide),
+	    in_quartzcore_text((uintptr_t)original) ? " (QuartzCore)" : "");
+	return original;
+}
+
+/* wshook=1: the window server's tables are the ones this boot found, and the wrappers go on them. */
+static void
+wsvt_install(id display, id eagl_server)
+{
+	uintptr_t tables[24];
+	unsigned n, i, best = 0, best_weight = 0;
+
+	n = collect_tables(display, tables, 24);
+	for (i = 0; i < n; i++) {
+		unsigned w = table_weight(tables[i], NULL);
+
+		say("hakios: wshook: display table %u: %#lx, %u of 64 in QuartzCore\n", i,
+		    (unsigned long)(tables[i] - slide), w);
+		if (w > best_weight) {
+			best_weight = w;
+			best = i;
+		}
+	}
+	if (n > 0 && best_weight >= 40) {
+		uintptr_t vt = tables[best];
+
+		say("hakios: wshook: the display's own table is %#lx\n", (unsigned long)(vt - slide));
+		orig_is_ready = install_virtual("is_ready", vt, 0xb0, my_is_ready);
+		orig_ignore_update_p = install_virtual("ignore_update_p", vt, 0x138, my_ignore_update_p);
+		orig_begin_update = install_virtual("begin_update", vt, 0x170, my_begin_update);
+	} else {
+		say("hakios: wshook: no display table to install on\n");
+	}
+	n = collect_tables(eagl_server, tables, 24);
+	for (i = 0; i < n; i++) {
+		uintptr_t vt = tables[i];
+		unsigned w = table_weight(vt, NULL);
+		uintptr_t renderer = ((uintptr_t *)vt)[0x1a0 / 8];
+		uintptr_t update = ((uintptr_t *)vt)[0x178 / 8];
+
+		say("hakios: wshook: EAGLServer table %u: %#lx, %u of 64, +0x1a0 %#lx, +0x178 %#lx\n", i,
+		    (unsigned long)(vt - slide), w, (unsigned long)(renderer - slide),
+		    (unsigned long)(update - slide));
+		if (w >= 20 && in_quartzcore_text(renderer) && in_quartzcore_text(update)) {
+			orig_renderer = install_virtual("renderer", vt, 0x1a0, my_renderer);
+			orig_render_update = install_virtual("render_update", vt, 0x178, my_render_update);
+			break;
+		}
+	}
+}
+
 static void
 describe_display(id display, unsigned index)
 {
-	unsigned k, seen = 0;
+	unsigned k, j, seen = 0;
 
-	if (display == nil) {
+	if (display == nil || !readable_range((uintptr_t)display, 0x200)) {
 		return;
 	}
-	say("hakios: wsvt: display %u is %s, object %p\n", index, object_getClassName(display), (void *)display);
-	if (!readable_range((uintptr_t)display, 0x200)) {
-		return;
+	{
+		unsigned dump;
+
+		say("hakios: wsvt: display %u is %s, slide %#lx, object %p\n", index,
+		    object_getClassName(display), (unsigned long)slide, (void *)display);
+		for (dump = 0; dump < 32; dump += 4) {
+			say("hakios: wsvt:   words %#04x: %#lx %#lx %#lx %#lx\n", dump * 8,
+			    (unsigned long)((uintptr_t *)display)[dump],
+			    (unsigned long)((uintptr_t *)display)[dump + 1],
+			    (unsigned long)((uintptr_t *)display)[dump + 2],
+			    (unsigned long)((uintptr_t *)display)[dump + 3]);
+		}
 	}
-	for (k = 0; k < 0x200 / sizeof(uintptr_t) && seen < 6; k++) {
+	for (k = 0; k < 0x200 / sizeof(uintptr_t) && seen < 8; k++) {
 		uintptr_t word = ((uintptr_t *)display)[k];
-		uintptr_t vptr;
+		uintptr_t off;
 
-		/* a pointer to another object: its first word is the virtual table */
-		if (word < 0x1000 || !readable_range(word, 8)) {
+		/* an ivar that holds an object: look inside it for the C++ object's first word, the table */
+		if (word < 0x1000 || !readable_range(word, 0x100)) {
 			continue;
 		}
-		vptr = *(uintptr_t *)word;
-		if (!readable_range(vptr, 8)) {
-			continue;
+		for (j = 0; j < 0x100 / sizeof(uintptr_t); j++) {
+			uintptr_t vptr = ((uintptr_t *)word)[j];
+			unsigned weight, first_zero = 0;
+
+			if (vptr < CACHE_DATA_LO + slide || vptr >= CACHE_DATA_HI + slide ||
+			    (vptr & 7) != 0 || !readable_range(vptr, 8)) {
+				continue;
+			}
+			weight = table_weight(vptr, &first_zero);
+			if (weight < 4) {
+				continue;
+			}
+			say("hakios: wsvt:   object[+%#x]+%#x = vtable %#lx, %u of 64 in QuartzCore, non-code at %u\n",
+			    k * 8, j * 8, (unsigned long)(vptr - slide), weight, first_zero);
+			for (off = 0xb0; off <= 0x1d8; off += 0x80) {
+				uintptr_t entry = ((uintptr_t *)vptr)[off / 8];
+
+				say("hakios: wsvt:     +%#lx holds %#lx%s\n", (unsigned long)off,
+				    (unsigned long)(entry - (in_quartzcore_text(entry) ? slide : 0)),
+				    in_quartzcore_text(entry) ? " (QuartzCore)" : "");
+			}
+			seen++;
 		}
-		/* the table's entries are in the shared cache: 0x180000000 .. 0x226e20000, plus the slide */
-		if (vptr < 0x180000000UL + slide || vptr > 0x226e20000UL + slide) {
-			continue;
-		}
-		say("hakios: wsvt:   [+%#x] -> %p, its word 0 = vtable %#lx\n", k * 8, (void *)word,
-		    (unsigned long)(vptr - slide));
-		seen++;
 	}
 }
 
 /*
  * A thread, not dispatch_after: blocks queued on the main queue from this library's constructor
- * never ran (two builds, no line from them), while a swap did and fps_log counted it.
+ * never ran (two builds, no line from them), while a swap did and fps_log counted it. Three
+ * reports, because one of these paths is proven to run: the thread says it started at once, a
+ * main-run-loop timer fires whether or not the thread lives, and the ObjC hook that already logs
+ * scans after its own call returns.
  */
-static void *
-wsvt_thread(void *context __unused)
+/* Returns how many displays it described (0 when the window server is not there yet). */
+static int
+wsvt_scan_found(void)
 {
-	struct timespec pause = { 9, 0 };
-	Class server_class;
+	Class server_class = objc_getClass("CAWindowServer");
 	id server, displays;
 	unsigned long count = 0, i;
 
-	nanosleep(&pause, NULL);
-	server_class = objc_getClass("CAWindowServer");
 	if (server_class == Nil) {
-		say("hakios: wsvt: no CAWindowServer in this process\n");
-		return NULL;
+		return 0;
 	}
 	server = ((id (*)(id, SEL))objc_msgSend)((id)server_class, sel_registerName("serverIfRunning"));
 	if (server == nil) {
-		say("hakios: wsvt: no window server running after 9 s\n");
-		return NULL;
+		return 0;
 	}
 	displays = ((id (*)(id, SEL))objc_msgSend)(server, sel_registerName("displays"));
 	if (displays != nil) {
 		count = ((unsigned long (*)(id, SEL))objc_msgSend)(displays, sel_registerName("count"));
+	}
+	if (count == 0) {
+		return 0;
 	}
 	say("hakios: wsvt: window server %s, %lu displays\n", object_getClassName(server), count);
 	for (i = 0; i < count && i < 4; i++) {
@@ -750,19 +974,162 @@ wsvt_thread(void *context __unused)
 
 		describe_display(display, (unsigned)i);
 	}
-	return NULL;
+	if (wshook_on) {
+		id display = ((id (*)(id, SEL, unsigned long))objc_msgSend)(displays,
+		    sel_registerName("objectAtIndex:"), 0);
+		Class eagl = objc_getClass("EAGLServer");
+		id eagl_server = nil;
+
+		if (eagl != Nil) {
+			eagl_server = ((id (*)(id, SEL))objc_msgSend)((id)eagl, sel_registerName("sharedServer"));
+			if (eagl_server == nil) {
+				eagl_server = ((id (*)(id, SEL))objc_msgSend)((id)eagl, sel_registerName("shared"));
+			}
+		}
+		say("hakios: wshook: EAGLServer object %p\n", (void *)eagl_server);
+		wsvt_install(display, eagl_server);
+		wshook_on = 0;
+	}
+	return (int)count;
+}
+
+static void
+wsvt_scan(void)
+{
+	(void)wsvt_scan_found();
+}
+
+/*
+ * The object comes from its own init: a thread that called the window server's methods stopped at its
+ * first call (CoreAnimation's lock, taken on another thread), and the main queue never drains. A
+ * wrapper on init runs on the thread that makes the display, with the display in hand, and needs no
+ * calls into CoreAnimation at all: the scan only reads memory.
+ */
+static int wsvt_display_done;
+static int wsvt_eagl_done;
+
+static void
+wsvt_have_display(id display)
+{
+	if (wsvt_display_done || display == nil) {
+		return;
+	}
+	wsvt_display_done = 1;
+	say("hakios: wsvt: display object %p from init\n", (void *)display);
+	describe_display(display, 0);
+	if (wshook_on) {
+		wsvt_install(display, nil);
+	}
+}
+
+static void
+wsvt_have_eagl(id server)
+{
+	uintptr_t tables[24];
+	unsigned n, i;
+
+	if (wsvt_eagl_done || server == nil) {
+		return;
+	}
+	wsvt_eagl_done = 1;
+	say("hakios: wsvt: EAGLServer object %p from init\n", (void *)server);
+	n = collect_tables(server, tables, 24);
+	for (i = 0; i < n; i++) {
+		uintptr_t vt = tables[i];
+		uintptr_t renderer = ((uintptr_t *)vt)[0x1a0 / 8];
+		uintptr_t update = ((uintptr_t *)vt)[0x178 / 8];
+
+		say("hakios: wsvt: EAGLServer table %u: %#lx, %u of 64; +0x1a0 %#lx, +0x178 %#lx\n", i,
+		    (unsigned long)(vt - slide), table_weight(vt, NULL), (unsigned long)(renderer - slide),
+		    (unsigned long)(update - slide));
+	}
+	if (wshook_on) {
+		wsvt_install(nil, server);
+	}
+}
+
+static IMP orig_display_inits[3];
+static const char *const display_init_names[3] = { "init", "initWithDisplayId:", "initWithDisplay:" };
+
+static id
+my_display_init0(id self, SEL _cmd)
+{
+	id (*orig)(id, SEL) = (id (*)(id, SEL))orig_display_inits[0];
+	id r = orig(self, _cmd);
+
+	wsvt_have_display(self);
+	return r;
+}
+
+static id
+my_display_init1(id self, SEL _cmd, id argument)
+{
+	id (*orig)(id, SEL, id) = (id (*)(id, SEL, id))orig_display_inits[1];
+	id r = orig(self, _cmd, argument);
+
+	wsvt_have_display(self);
+	return r;
+}
+
+static id
+my_eagl_init(id self, SEL _cmd)
+{
+	id (*orig)(id, SEL) = (id (*)(id, SEL))orig_display_inits[2];
+	id r = orig(self, _cmd);
+
+	wsvt_have_eagl(self);
+	return r;
+}
+
+static void
+wsvt_hook_init(const char *class_name, const char *selector, IMP replacement, IMP *original)
+{
+	Class cls = objc_getClass(class_name);
+	Method method;
+
+	if (cls == Nil) {
+		say("hakios: wsvt: no %s\n", class_name);
+		return;
+	}
+	method = class_getInstanceMethod(cls, sel_registerName(selector));
+	if (method == NULL) {
+		say("hakios: wsvt: %s has no -%s\n", class_name, selector);
+		return;
+	}
+	/* (class_getInstanceMethod finds an inherited one too, and replacing that changes every class:
+	 * the first attempt wrapped NSObject's init and caught a thread's object in place of a display) */
+	{
+		unsigned count = 0, i, own = 0;
+		Method *list = class_copyMethodList(cls, &count);
+
+		for (i = 0; i < count; i++) {
+			if (method_getName(list[i]) == sel_registerName(selector)) {
+				own = 1;
+				break;
+			}
+		}
+		if (list != NULL) {
+			free(list);
+		}
+		if (!own) {
+			say("hakios: wsvt: %s inherits -%s; not wrapped\n", class_name, selector);
+			return;
+		}
+	}
+	*original = method_setImplementation(method, replacement);
+	say("hakios: wsvt: -[%s %s] wrapped\n", class_name, selector);
 }
 
 static void
 watch_window_server_vptrs(void)
 {
-	pthread_t thread;
 
-	if (pthread_create(&thread, NULL, wsvt_thread, NULL) != 0) {
-		say("hakios: wsvt: no thread for the window server's tables\n");
-		return;
-	}
-	pthread_detach(thread);
+	wsvt_on = 1;
+	wsvt_hook_init("CAWindowServerDisplay", "init", (IMP)my_display_init0, &orig_display_inits[0]);
+	wsvt_hook_init("CAWindowServerDisplay", "initWithDisplayId:", (IMP)my_display_init1,
+	    &orig_display_inits[1]);
+	wsvt_hook_init("EAGLServer", "init", (IMP)my_eagl_init, &orig_display_inits[2]);
+	say("hakios: wsvt: hooks on the inits are in place\n");
 }
 
 static void
@@ -2117,7 +2484,8 @@ hakios_init(void)
 		opengl_es();
 		window_server_fixes();
 		if (strstr(arguments, "wsvt=1") != NULL || scion_boot_arg_is_in(arguments, "wsvt", "1")) {
-			say("hakios: wsvt: armed (the boot line has wsvt)\n");
+			wshook_on = strstr(arguments, "wshook=1") != NULL;
+			say("hakios: wsvt: armed (the boot line has wsvt, wshook %s)\n", wshook_on ? "on" : "off");
 			watch_window_server_vptrs();
 		}
 		/*

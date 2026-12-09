@@ -1045,5 +1045,40 @@ The ESP can be written over USB in principle (`fastboot oem esp`, then `fastboot
 is accepted. A 48 MiB image staged that way wedged the loader's command channel: `oem log` and `get_staged` return
 nothing afterwards, so the ESP must still be written from recovery. 64 MiB is over the loader's limit anyway.
 
-Next: read the `wsvt` lines, put those two vtable addresses into `inject.c` with the pointers the cache holds at the
-slots the code patches, and boot again; `fps:` then says whether frames follow.
+Next: read the `wsvt` lines, put those two vtable addresses into `inject.c` with the pointers the cache holds at
+the slots the code patches, and boot again; `fps:` then says whether frames follow.
+
+### The same night, later: the real tables, and three bugs on the way to them
+
+`wsvt=1` now finds the display object and prints the tables behind it. From the boot that worked (`esp-wsvt8`):
+
+```
+hakios: wsvt:   object[+0x168]+0x28 = vtable 0x1d582b018, 38 of 64 in QuartzCore, non-code at 6
+hakios: wsvt:   object[+0x168]+0x30 = vtable 0x1d582b080, 50 of 64 in QuartzCore, non-code at 1
+hakios: wsvt:   object[+0x168]+0x40 = vtable 0x1d582b148, 63 of 64 in QuartzCore, non-code at 0
+hakios: wsvt:     +0xb0 holds 0x1885372e8 (QuartzCore)
+```
+
+So the display is a C++ object reached through the ObjC object's ivar at +0x168, and its own table is `0x1d582b148`
+(63 of 64 entries are QuartzCore code; the other two tables are its bases). The slot offsets `inject.c` uses
+(`0xb0`, `0x138`, `0x170`, `0x1a0`, `0x178`) were never the problem: the table's address was. A boot now installs
+on the table it found (`wshook=1`, `install_virtual`: no expected value, the table is known by its shape).
+
+Three bugs found and fixed on the way, each proven by a log:
+
+1. **`say()` wrote to fd 2**, which backboardd replaces after startup: the constructor's lines appeared, the retry
+   thread's and the timer's never did. It writes to `/dev/console` now (`esp-wshook2`).
+2. **A thread that calls the window server's methods blocks** in its first call: `wsvt: attempt 0` was the last line,
+   no crash, no restart. The object is now taken from the display's own `init` instead.
+3. **`class_getInstanceMethod` finds inherited methods**: wrapping `-[CAWindowServerDisplay init]` wrapped
+   NSObject's `init` and caught a thread's object (`display 0 is _NSThreadData`). Only a class's own method is wrapped
+   now, and the log says when it is inherited (`CAWindowServerDisplay inherits -init; not wrapped`).
+4. **A method called thousands of times filled the log's ring** with the same "left alone" line (Siri prewarm), which
+   pushed the reports out. Each missing table says one line, then one line every 500.
+
+**There is no `EAGLServer` class in backboardd** (`hakios: wsvt: no EAGLServer`), so the renderer hook cannot be
+found that way; the window server's renderer is found through the display's own table instead.
+
+The ESP cannot be written over USB: `oem esp` + `stage` of 48 MiB wedged the loader's command channel (it answered
+`reboot` and nothing else until a cold power cycle). Every image this night was written from Lineage recovery over
+adb, with the SHA-256 read back on the device before the reboot.
