@@ -350,6 +350,11 @@ hakios_input_init(void)
 	hakios_s6sy761_init();
 	hakios_s6e3ha8_init();
 	hakios_exynos_abox_init();
+	{
+		/* boot-arg rt5665=1: this board's codec, a Realtek RT5665 on i2c_6 (drivers/audio/codec/hakios.rt5665.c) */
+		extern void hakios_rt5665_init(void);
+		hakios_rt5665_init();
+	}
 	hakios_exynos_mfc_init();
 	hakios_battery_init();
 	hakios_scfb_battery_init();

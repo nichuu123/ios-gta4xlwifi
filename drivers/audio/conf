@@ -37,6 +37,10 @@ driver MAX98512
 	help    the Galaxy S9's two speaker amplifiers (MAX98512s on PERIC1's HSI2C), handed to ABOX's UAIF1 (max98512=N:
 	help    1 a look, 2 set up and muted, 3 turned on and off by UAIF1's start and stop)
 
+standard bsd/dev/hakios.rt5665.c
+	help    the Galaxy Tab S6 Lite's codec, a Realtek RT5665 at i2c_6 0x1b (rt5665=1): reads its identification
+	help    registers over the two pins the device tree gives the bus (gpp1-4 SDA, gpp1-5 SCL) and writes nothing
+
 standard bsd/dev/hakios.scsnd.c
 	help    SCSND: what iOS plays, to the Scion app's audio ring in the shared framebuffer (patch 1401)
 
