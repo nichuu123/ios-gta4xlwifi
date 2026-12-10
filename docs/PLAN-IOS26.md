@@ -138,3 +138,23 @@ goes through it; nothing gets a second CLI.
 - arm64e user space on a CPU without pointer authentication is slow by design (traps per second); frame rate will be
   measured, not promised.
 - iOS 26's Liquid Glass materials may need the Metal path; the GL renderer has no shader for some of them.
+
+## First build attempt, 2026-12-10 (branch `ios26`)
+
+`OS_PROFILE=ios-26 make gta4xlwifi_defconfig && OS_PROFILE=ios-26 make kernel` on this Linux host
+(config written with `kernel.ver=2.1.13-scion-darwin25.5-exynos9611-ga5e46ba0`, log
+`build/ios26-kernel.log`). It stopped before the compiler, and it found two gateways:
+
+1. **The driver config builds nothing on the 26 base.** `hakios-config: kernel: 0 of 65 drivers built
+   in`. Each driver's `drivers/*/conf` names the XNU bases it builds on (`bases xnu-8796 ...`); only
+   `drivers/core/conf` names `xnu-12377` today, and a driver whose conf names none is built on
+   `xnu-8796` only. So the 26 line needs each board driver declared for 12377 **and compiled** against
+   it — that is the first real porting work, not a config change to make blind.
+2. **The toolchain step wants an iPhoneOS 26 SDK.** `xnu-deps/setup.sh` failed (exit 2): for
+   `ios-26` it needs `xnu-deps/sdk/iPhoneOS26.xnu.sdk`, made from an iPhoneOS SDK of 26 or later —
+   on macOS Xcode's, on Linux `$THEOS/sdks/iPhoneOS26*.sdk`, which `theos/sdks` does not publish.
+   The tree has `iPhoneOS16.5` only. So a 26 kernel build on this machine waits for an iPhoneOS 26
+   SDK the owner supplies; nothing of Apple's goes in the repo.
+
+The xnu-12377.121.6 source did fetch (`xnu-src/xnu-12377.121.6`, `scion/xnu-12377` at `296d251e68ea`,
+139 drivers applied), so the base is in place.
