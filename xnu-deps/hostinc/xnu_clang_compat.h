@@ -10,7 +10,13 @@
 #if !__has_builtin(__builtin_xnu_type_signature)
 #define XNU_NO_TYPE_BUILTINS                     1
 #define __builtin_xnu_type_signature(type)       "12"
-#define __builtin_xnu_type_summary(type)         (((1U << KT_GRANULE_PADDING) | (1U << KT_GRANULE_DATA)))  /* as OSData's static_assert of xnu-12377 wants */
+#if __has_include(<vm/vm_kern_xnu.h>)
+/* xnu-12377: OSData's static_assert wants exactly PADDING and DATA in the summary */
+#define __builtin_xnu_type_summary(type)         ((1U << KT_GRANULE_PADDING) | (1U << KT_GRANULE_DATA))
+#else
+/* xnu-8796: every type mixed, as before (a data-only summary breaks kalloc's kt_count on this base) */
+#define __builtin_xnu_type_summary(type)         ((1U << 1) | (1U << 2))
+#endif
 #ifdef __cplusplus
 #define __builtin_xnu_types_compatible(a, b)     __is_same(a, b)
 #else

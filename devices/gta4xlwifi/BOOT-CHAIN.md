@@ -1082,3 +1082,35 @@ found that way; the window server's renderer is found through the display's own 
 The ESP cannot be written over USB: `oem esp` + `stage` of 48 MiB wedged the loader's command channel (it answered
 `reboot` and nothing else until a cold power cycle). Every image this night was written from Lineage recovery over
 adb, with the SHA-256 read back on the device before the reboot.
+
+## 10 December 2026, night: iOS 16.5 again, and the window server presents frames
+
+The iPadOS images were set aside and the iPhone X (20F66, `iPhone10,3`) user space was built from
+`sysimage/`: `SYSIMAGE=../sysimage SYSTEM=1 ALONE=1 RC=rc.launchd userland/build.sh` gave
+`root.apfs` 4 407 296 B and `system.apfs` 2 638 110 720 B. The loader's identity was made again from
+`sysimage/DeviceTree.d22ap.im4p` (`xnuloader/mkidentity.sh`, 186 040 B) and `make loader` rebuilt
+`BOOTAA64.EFI` (166 912 B). Kernel: `tools/make-kernel.sh -j8`, 15 536 480 B. ESP `f214ee5a…`
+(64 MiB), first 256 MiB of `system.apfs` read back with the same SHA-256 as the host's file.
+
+The run before this one panicked at 38 s, `kalloc.c:1167 Assertion failed: kt_count > 1`: the
+`__builtin_xnu_type_summary` shim of `xnu-deps/hostinc/xnu_clang_compat.h` had been made
+"data only" for xnu-12377, and that breaks kalloc's type counts on xnu-8796. The shim now answers
+`PADDING|DATA` only when `<vm/vm_kern_xnu.h>` exists (xnu-12377), and the old mixed answer on 8796.
+
+With the fixed kernel (`esp-165b.img`, `f214ee5a…`) the boot reached:
+
+    -- the system image on /dev/ufs_SYSTEM as the root --
+    [ ok ] mount the system image read only
+    [ ok ] the system image is the root, this image on /redwood
+    Darwin 22.5.0 iPhone10,3
+    uname: Darwin 22.5.0 iPhone10,3
+    === 38 checks, 0 failed ===
+    backboardd[16] [Common] start window server...
+    fps: 25 presented, 22 drawn, 0 flips, 0 lost, 13 held; drawing 15096 us a frame
+    fps: 30 presented, 33 drawn ... drawing 14734 us a frame
+    cputop: 233% in all: SpringBoard[7] 117% backboardd[16] 61% launchd.darwin[1] 43%
+
+So for the first time the window server hands frames over on this tablet: 25 to 30 a frame second
+are presented into the boot framebuffer, drawn on the CPU (no GPU: `gpu: none`), about 15 ms a
+frame. The tablet's bench hooks still report `window server hooks INCOMPLETE` (their offsets are for
+another cache) and are not needed for this path.
