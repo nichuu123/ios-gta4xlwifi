@@ -3,6 +3,12 @@
 # is named here.
 /*
 !/hakios-metal/
+!/.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/iosonand-tracker/
+!/.claude/skills/iosonand-tracker/SKILL.md
 *.ipsw
 !/.gitignore
 !/.gitattributes
