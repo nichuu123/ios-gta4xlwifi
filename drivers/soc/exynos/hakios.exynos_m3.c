@@ -65,6 +65,9 @@ extern void hakios_esslog_start(void);
 #include <os/atomic_private.h>
 #include <sys/param.h>
 #include <vm/vm_kern.h>
+#if __has_include(<vm/vm_kern_xnu.h>)     /* xnu-12377: kmem_alloc_contig and KMA_* live here */
+#include <vm/vm_kern_xnu.h>
+#endif
 #include <vm/memory_types.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>

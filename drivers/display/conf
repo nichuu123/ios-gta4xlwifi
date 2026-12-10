@@ -2,6 +2,7 @@
 # docs/drivers-config.md says what each word means.
 
 standard iokit/Kernel/hakios.backlight.cpp iokitcpp
+	bases   xnu-8796 xnu-12377
 	help    the panel's brightness, whichever phone: panel drivers register (hakios_panel_register), the display service's
 	help    "brightness" reaches them; boot-arg backlight=1 publishes AppleARMBacklight and says what iOS sets on it,
 	help    backlight=2 also takes its brightness
@@ -27,6 +28,7 @@ driver LGA_DPU
 	help    left reaches the glass. Only with lga_kick=HZ, and only on a controller that says it is a DC9x00. The Pixel 10's alone
 
 driver EXYNOS9611_DECON
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.exynos9611_decon.c
 	help    this tablet's display, read and kept: DECON-F (0x148B0000) and DSIM0 (0x148E0000) as the boot loader left them\n
 	help    -- which window is on, which bytes it scans, the DSIM's link state and resolution -- and the Himax HX83102E\n

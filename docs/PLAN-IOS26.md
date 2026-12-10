@@ -158,3 +158,43 @@ goes through it; nothing gets a second CLI.
 
 The xnu-12377.121.6 source did fetch (`xnu-src/xnu-12377.121.6`, `scion/xnu-12377` at `296d251e68ea`,
 139 drivers applied), so the base is in place.
+
+## Second build attempt, 2026-12-10, afternoon (branch `ios26`)
+
+The SDK gateway is open: `iPhoneOS26.0.sdk` came from the public mirror `xybp888/iOS-SDKs`
+(sparse checkout, 290 MB, Apple's files unchanged) into `$THEOS/sdks/`, and the DriverKit headers
+from `joseluisq/macosx-sdks` release `26.0` and `26.1`. `xnu-deps/setup.sh` now finishes both stages
+(`sdk/iPhoneOS26.xnu.sdk`, `libfirehose_kernel.a`).
+
+Host fixes the 12377 tree needed to build with Linux clang 23 (all in
+`patches/ios26/0001-linux-host-build.patch`): `/proc/meminfo` for `hw.memsize`, `nproc` for
+`hw.physicalcpu`, `xcrun`, `codesign` and `plutil` from `PATH` instead of `/usr/bin`,
+`#!/usr/bin/env -S csh -f` for `SETUP/config/doconf`, and the 4-argument `__ptrauth` of
+`OS_PTRAUTH_SIGNED_PTR_AUTH_NULL` without its `"authenticates-null-values"`. Two more shims live
+outside the tree: `xnu-deps/hostinc/xnu_clang_compat.h` reports the type summary as
+`PADDING|DATA` (what `OSData`'s static_assert of 12377 wants), and `xnu-deps/host/bin/iig` writes an
+empty header for a class the SDK lacks (`TestDextRematch`).
+
+Drivers: the tablet's 11 drivers and every `standard` file now name `xnu-12377`, and
+`xnu/apply-series.sh` copies the `hakios.*.h` headers of the 8796 tree (and the generic
+`hakios.exynos_soc.h`) into a later base's tree. What the compiler then asks for, in order: the
+`kmem_alloc_contig`/`KMA_*` API moved to `<vm/vm_kern_xnu.h>` (six drivers now include it when it
+exists), `bsd/miscfs/apfs` is not in the 12377 tree at all (`hakios.image.c` includes its header),
+`proc_update_label()` is gone (`hakios.exec.c` left on 8796 until it has a shim).
+
+Where it stops now: the link of `mach.development` with the tablet's drivers. The missing symbols
+show what is still VMAPPLE's and not a phone's: GIC v3 SPI (`gic_v3_spi_*`), MiniIOSurfaceCopy/Drop
+and `IOExtensiblePaniclog::Dispatch` (the iig shim generates empty implementations), APFS
+(`apfs_nx_open` and friends: the tree has no APFS sources), `hakios_loader_core_take`,
+`hakios_esslog_start` and the LLVM profile runtime. None of them is about the SoC.
+
+## The wall, said plainly
+
+iOS 17 and later carry **arm64e only** system binaries; iOS 26 is arm64e only, and so is iPadOS 26.
+arm64e needs FEAT_PAuth in the CPU. The Exynos 9611 is ARMv8.0 (Cortex-A73/A53): `PACIA`, `RETAB`,
+`BLRAA` and `LDRAA` are undefined there and trap. So an iPadOS 26 user space cannot run on this
+tablet, whatever the kernel does — the only known route is Bergamota's rewrite of the arm64e user
+space for a CPU without PAC (SDM845), which is a project of its own.
+
+What can boot on this tablet today is the arm64 line that already reached the home screen:
+iPadOS 16.5 (`Darwin 22.5.0 iPad7,5`), with its window-server and GPU work unfinished.

@@ -51,4 +51,5 @@ driver EXYNOS_IRIS
 	help    same run. devices/starlte/CAMERA.md, "The iris camera"
 
 standard bsd/dev/hakios.sccam_torch.c
+	bases   xnu-8796 xnu-12377
 	help    the phone's flashlight under AVF, through the Scion app's camera block (patch 1402)

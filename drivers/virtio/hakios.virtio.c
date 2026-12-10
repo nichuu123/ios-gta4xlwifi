@@ -41,6 +41,9 @@
 #include <sys/hakios.pci.h>
 #include <sys/hakios.virtio.h>
 #include <vm/vm_kern.h>
+#if __has_include(<vm/vm_kern_xnu.h>)     /* xnu-12377: kmem_alloc_contig and KMA_* live here */
+#include <vm/vm_kern_xnu.h>
+#endif
 #include <sys/hakios.xnu.h>
 
 extern int get_preemption_level(void);

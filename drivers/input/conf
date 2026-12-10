@@ -3,6 +3,7 @@
 # tools/hakios-config.py reads this file; docs/drivers-config.md says what each word means and how it reaches XNU.
 
 standard bsd/dev/hakios.input.c
+	bases   xnu-8796 xnu-12377
 	help    /dev/hakios-touch, the queue of touches and buttons, and where the phone's drivers are started from
 
 driver GOODIX
@@ -11,15 +12,18 @@ driver GOODIX
 	help    pins and supplies are the POCO X5 Pro's; another phone with one of these controllers changes those
 
 driver BUTTONS
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.buttons.c
 	help    the power and volume keys, read from the PMIC through the SPMI arbiter (buttons=1)
 
 driver EXYNOS_KEYS
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.exynos_keys.c
 	help    the Galaxy S9's power, volume and Bixby keys, pins of the Exynos 9810's ALIVE GPIO block (exynos_keys=1).
 	help    Bixby is the home button
 
 driver HX83102
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.hx83102.c
 	requires EXYNOS_SPI
 	help    the Galaxy Tab S6 Lite's touch screen: a Himax HX83102E on the Exynos 9611's SPI6 (USI_PERI_SPI0), reset on

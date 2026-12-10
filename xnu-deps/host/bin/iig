@@ -15,7 +15,14 @@ while [ $# -gt 0 ]; do case "$1" in
 name="$(basename "$def" .iig)"
 src="$(find "$SDKH" -name "$name.h" -path '*DriverKit*' | head -1)"
 [ -z "$src" ] && src="$(find "$SDKH" -name "$name.h" | xargs grep -l 'iig(DriverKit' 2>/dev/null | head -1)"
-if [ -z "$src" ]; then echo "iig shim: no pre-generated header for $name" >&2; exit 1; fi
+if [ -z "$src" ]; then
+	# A class the SDK does not have (a test-only one, TestDextRematch on xnu-12377): an empty header, so that the
+	# build goes on; nothing of the kernel includes it.
+	echo "iig shim: no pre-generated header for $name: an empty one" >&2
+	printf '/* %s: no pre-generated header in the SDK (iig shim) */\n' "$name" > "$hdr"
+	printf '/* %s: no DriverKit implementation generated (iig shim) */\n' "$name" > "$impl"
+	exit 0
+fi
 cp "$src" "$hdr"
 if [ -f "$XNUDEPS/iig-impl/$name.iig.cpp" ]; then cp "$XNUDEPS/iig-impl/$name.iig.cpp" "$impl"
 else echo "/* $name: no DriverKit implementation generated (iig shim) */" > "$impl"; fi

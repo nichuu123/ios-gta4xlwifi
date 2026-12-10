@@ -72,6 +72,9 @@
 #include <kern/locks.h>
 #include <kern/thread.h>
 #include <vm/vm_kern.h>
+#if __has_include(<vm/vm_kern_xnu.h>)     /* xnu-12377: kmem_alloc_contig and KMA_* live here */
+#include <vm/vm_kern_xnu.h>
+#endif
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <machine/machine_routines.h>

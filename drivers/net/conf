@@ -3,4 +3,5 @@
 # tools/hakios-config.py reads this file; docs/drivers-config.md says what each word means and how it reaches XNU.
 
 standard bsd/dev/hakios.net.c
+	bases   xnu-8796 xnu-12377
 	help    en0, an interface that is Ethernet to the rest of the kernel, for whatever link carries its frames

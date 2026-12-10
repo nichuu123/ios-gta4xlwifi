@@ -13,6 +13,7 @@ driver CPUFREQ
 	help    the clock of the cores the kernel runs on (cpufreq=1), and the memory bus's votes (ddr=)
 
 standard bsd/dev/hakios.thermal_provider.c
+	bases   xnu-8796 xnu-12377
 	help    the SoC's temperature, whichever phone: the driver that reads the sensors registers (hakios_thermal_register),
 	help    and kern.hakios.thermal_* and hakios_thermal_max_mc() read it; THERMAL and EXYNOS_TMU both register
 
@@ -41,6 +42,7 @@ driver BATTGUARD
 	help    the run handed back to the loader before the battery is flat (battery_stop=<percent>)
 
 standard bsd/dev/hakios.scfb_battery.c
+	bases   xnu-8796 xnu-12377
 	help    the phone's battery under AVF, as the Scion app writes it into the shared framebuffer (scfb.addr=)
 
 driver EXYNOS_CPUFREQ
@@ -68,6 +70,7 @@ driver EXYNOS_TMU
 	help    phone powered off when a zone or the battery is too hot (tmu=3; tmu_stop=, tmu_batt_stop=, tmu_off=1)
 
 driver EXYNOS_POWEROFF
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.exynos_poweroff.c
 	help    the Galaxy S9 powered off: PS_HOLD let go in the Exynos 9810's PMU, for the TMU's tmu_off=1 and for a halt
 	help    (halt_off=1: the panel blanked first, DCS display-off and sleep-in through DSIM0; halt_off=2: the APM stopped too)

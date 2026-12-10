@@ -17,6 +17,7 @@ driver MALI
 	help    the G3D's temperature. HakiOS's Mali-G52 driver of the Infinix Hot 20, ported
 
 driver A51GPU
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.a51gpu.c
 	file    iokit/Kernel/hakios.a51mali.cpp iokitcpp
 	requires EXYNOS_ACPM
@@ -26,10 +27,13 @@ driver A51GPU
 	help    a51gpu=8 a51gpu_keep=1 the GPU stays on and HakiosMali serves it
 
 standard bsd/dev/hakios.vgpu.c
+	bases   xnu-8796 xnu-12377
 	help    the virtio GPU (AVF): the 2D display path, the cursor queue and the device's interrupts (patches 1202, 1300-1305)
 
 standard bsd/dev/hakios.vgpu3d.c
+	bases   xnu-8796 xnu-12377
 	help    SCGPU: /dev/vgpu3d, OpenGL ES through the Scion app's own gfxstream (its stream ring and doorbell)
 
 standard bsd/dev/hakios.vgpu3d_xnu.c
+	bases   xnu-8796 xnu-12377
 	help    SCGPU's glue to XNU: memory, mapping and waiting

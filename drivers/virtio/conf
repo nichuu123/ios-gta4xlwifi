@@ -6,12 +6,15 @@ driver VIRTIO_SOUND
 	help    QEMU's virtio sound device as the player of /dev/hakios-audio (virtio_sound=1). QEMU only
 
 standard bsd/dev/hakios.pci.c
+	bases   xnu-8796 xnu-12377
 	help    the AVF guest's PCI bus: crosvm's virtio devices are found on it (patch 1100)
 
 standard bsd/dev/hakios.virtio.c
+	bases   xnu-8796 xnu-12377
 	help    the virtio transport (PCI and MMIO) every virtio driver goes through: queues, interrupts, configuration
 
 standard bsd/dev/hakios.virtio_console.c
+	bases   xnu-8796 xnu-12377
 	help    the virtio console, the AVF guest's boot log to the host
 
 driver VIRTIO_INPUT

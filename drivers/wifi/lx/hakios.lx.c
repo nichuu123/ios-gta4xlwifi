@@ -30,6 +30,9 @@
 #include <sys/systm.h>
 #include <vm/memory_types.h>
 #include <vm/vm_kern.h>
+#if __has_include(<vm/vm_kern_xnu.h>)     /* xnu-12377: kmem_alloc_contig and KMA_* live here */
+#include <vm/vm_kern_xnu.h>
+#endif
 #include <sys/hakios.xnu.h>
 
 

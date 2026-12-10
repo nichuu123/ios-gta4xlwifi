@@ -3,15 +3,19 @@
 # tools/hakios-config.py reads this file; docs/drivers-config.md says what each word means and how it reaches XNU.
 
 standard bsd/dev/hakios.image.c
+	bases   xnu-8796 xnu-12377
 	help    a file of one of the RAM disks by path, for the drivers that load firmware before there is a root
 
 standard bsd/dev/hakios.sparse.c
+	bases   xnu-8796 xnu-12377
 	help    /dev/rsp0, a block device over an image that holds only some of its blocks (apfs_sparse=)
 
 standard bsd/dev/hakios.apfs_check.c apfs
+	bases   xnu-8796 xnu-12377
 	help    a walk of the APFS volume on /dev/rvblk0 through VFS, to compare with tools/apfs/apfs.py
 
 driver UFS
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.ufs.c
 	file    bsd/dev/hakios.ufshc.c
 	file    bsd/dev/hakios.ext4.c

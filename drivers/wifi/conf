@@ -3,6 +3,7 @@
 # tools/hakios-config.py reads this file; docs/drivers-config.md says what each word means and how it reaches XNU.
 
 standard bsd/dev/hakios.lx.c
+	bases   xnu-8796 xnu-12377
 	help    the kernel's side of a Linux Wi-Fi driver's object (sys/hakios.lx.h): memory, time, threads, the station.
 	help    What it asks of the radio (hakios_wifi_*() of sys/hakios.input.h) is the radio driver's: WIFI's (the WCN6750)
 	help    or BRCMFMAC's (the BCM4361); hakios.stubs.c answers for a kernel with neither, and for the station without
@@ -40,6 +41,7 @@ driver BRCMFMAC
 	help    in fw-wifi/ (WIFI.md of starlte)
 
 driver A51WIFI
+	bases   xnu-8796 xnu-12377
 	file    bsd/dev/hakios.a51wifi.c
 	file    bsd/dev/hakios.a51sta.c
 	file    bsd/dev/hakios.a51apple80211.c

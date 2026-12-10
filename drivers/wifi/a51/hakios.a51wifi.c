@@ -85,6 +85,9 @@ extern void loader_log_line(const char *line);
 #include <sys/random.h>
 #include <sys/systm.h>
 #include <vm/vm_kern.h>
+#if __has_include(<vm/vm_kern_xnu.h>)     /* xnu-12377: kmem_alloc_contig and KMA_* live here */
+#include <vm/vm_kern_xnu.h>
+#endif
 
 /* Whole lines go to the loader's live log as well as printf's ring: printf alone does not reach it on this board. */
 static int wifi_report(const char *format, ...) __printflike(1, 2);

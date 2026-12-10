@@ -34,6 +34,20 @@ while read -r sub tree _; do
 	cp -p "$HERE/../drivers/$sub/$(basename "$tree")" "$tree"
 	NDRIVERS=$((NDRIVERS + 1))
 done < "$HERE/../drivers/map"
+# A later base (xnu-12377) has none of the hakios.* headers of bsd/sys and iokit/IOKit that the drivers include:
+# they are in the xnu-8796 tree, not in drivers/. Copy the ones that are missing there.
+if [ "$BASEID" != xnu-8796 ]; then
+	OLDSRC=$HERE/../$(OS_PROFILE=ios-16.5 python3 "$HERE/../tools/os-profile.py" get src)
+	for d in bsd/sys iokit/IOKit; do
+		for f in "$OLDSRC/$d"/hakios*.h; do
+			[ -e "$f" ] || continue
+			b=$(basename "$f")
+			[ -e "$d/$b" ] || cp -p "$f" "$d/$b"
+		done
+	done
+# the fork's copy of this one names the 9810 alone (Starbite's phone); the 8796 one picks the numbers by CONFIG_SOC
+	cp -p "$OLDSRC/bsd/sys/hakios.exynos_soc.h" bsd/sys/hakios.exynos_soc.h
+fi
 # the drivers of the SoC and device repositories checked out (socs/*/drivers/, devices/*/drivers/)
 python3 "$HERE/../tools/hakios-config.py" external-files | while IFS="$(printf '\t')" read -r src tree; do
 	mkdir -p "$(dirname "$tree")"
