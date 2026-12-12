@@ -10,12 +10,14 @@
  *                                      full scale, through an audio queue: what a music player does
  *   level PEAK                         the tones after this one at PEAK of full scale (0 to 1) instead
  *                                      (before Darwin's volume, which scales the samples itself)
- *   raw SECONDS                        the same tone written straight to /dev/hakios-audio, past Darwin's own
+ *   raw SECONDS [LEFT_HZ RIGHT_HZ]     the same tone written straight to /dev/hakios-audio, past Darwin's own
  *                                      processing and volume (which keep a tone more than 12 dB under full
  *                                      scale even at the top): to try what the kernel does with full scale
  *   system ID                          a system sound by its number (1100 is the lock sound,
  *                                      1104 a keyboard click), as SpringBoard plays them
  *   file PATH                          a sound file, played as a system sound
+ *   probe                              which audio Mach services the bootstrap namespace holds (an audio
+ *                                      queue needs com.apple.audio.AudioSession)
  *   route                              where Darwin says its sound goes: the audio session's outputs and volume,
  *                                      and the devices of the system's output context
  *   haptic [SECONDS]                   haptics the way an application (and UIKit's feedback generators) plays
@@ -33,6 +35,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <notify.h>
@@ -42,6 +45,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define RATE            48000
@@ -199,6 +203,91 @@ wait_for_ringer(void)
 	}
 	printf("sound_test: the ringer is %s after %d s\n", state ? "on" : "still off", seconds);
 	notify_cancel(token);
+}
+
+/*
+ * Which of the audio system's Mach services the bootstrap namespace holds. An audio queue needs
+ * com.apple.audio.AudioSession, and com.apple.audio.AudioQueueServer for the queue itself; if
+ * launchd has no such name, whatever asks for it waits for an answer that never comes.
+ */
+extern kern_return_t bootstrap_look_up(mach_port_t bootstrap, const char *name, mach_port_t *port);
+
+static int
+probe(void)
+{
+	static const char *names[] = {
+		"com.apple.audio.AudioSession",
+		"com.apple.audio.AudioQueueServer",
+		"com.apple.audio.AudioUnitServer",
+		"com.apple.audio.SystemSoundServer-iOS",
+		"com.apple.audio.AudioComponentRegistrar",
+		"com.apple.coremedia.volumecontroller.xpc",
+		"com.apple.mediaserverd",
+	};
+	mach_port_t bootstrap = MACH_PORT_NULL;
+	int missing = 0;
+
+	if (task_get_bootstrap_port(mach_task_self(), &bootstrap) != KERN_SUCCESS || bootstrap == MACH_PORT_NULL) {
+		printf("sound_test: probe: this task has no bootstrap port\n");
+		return 1;
+	}
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		mach_port_t port = MACH_PORT_NULL;
+		kern_return_t kr = bootstrap_look_up(bootstrap, names[i], &port);
+
+		printf("sound_test: probe: %-46s %s (%d)\n", names[i],
+		    kr == KERN_SUCCESS ? "is there" : "NO PROVIDER", (int)kr);
+		if (kr == KERN_SUCCESS) {
+			mach_port_deallocate(mach_task_self(), port);
+		} else {
+			missing++;
+		}
+	}
+	return missing == (int)(sizeof(names) / sizeof(names[0]));
+}
+
+/*
+ * A step in a process of its own with a deadline. AudioQueueNewOutput waits without a limit when the
+ * audio system does not answer, and a job that waits there never says anything more; so every step whose
+ * answer comes from another process runs here, and the parent says how long it waited.
+ */
+static int run_deadline(const char *what, int (*step)(void), int seconds)
+{
+	pid_t child = fork();
+	int status = 0, tenths, limit = seconds * 10;
+
+	if (child < 0) {
+		printf("sound_test: %s: fork: %s\n", what, strerror(errno));
+		return 1;
+	}
+	if (child == 0) {
+		_exit(step() ? 1 : 0);
+	}
+	for (tenths = 0; tenths < limit; tenths++) {
+		if (waitpid(child, &status, WNOHANG) == child) {
+			printf("sound_test: %s: answered in %.1f s\n", what, tenths / 10.0);
+			return !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+		}
+		usleep(100000);
+	}
+	printf("sound_test: %s: NO ANSWER in %d s\n", what, seconds);
+	kill(child, SIGKILL);
+	waitpid(child, &status, 0);
+	return 1;
+}
+
+static double tone_seconds;
+static int
+tone_step(void)
+{
+	return tone(tone_seconds);
+}
+
+static SystemSoundID system_number;
+static int
+system_step(void)
+{
+	return system_sound(system_number);
 }
 
 /* [object selector] for methods without arguments that return an object. */
@@ -382,6 +471,8 @@ main(int argc, char **argv)
 			usleep((useconds_t)(atof(argv[++i]) * 1e6));
 		} else if (strcmp(argv[i], "springboard") == 0) {
 			wait_for_ringer();
+		} else if (strcmp(argv[i], "probe") == 0) {
+			failed |= probe();
 		} else if (strcmp(argv[i], "route") == 0) {
 			route();
 		} else if (strcmp(argv[i], "restart") == 0) {
@@ -397,15 +488,24 @@ main(int argc, char **argv)
 				frequency[0] = atof(argv[++i]);
 				frequency[1] = atof(argv[++i]);
 			}
-			failed |= tone(seconds);
+			tone_seconds = seconds;
+			failed |= run_deadline("the audio queue (AudioQueueNewOutput, AudioQueueStart)", tone_step,
+			    30 + (int)seconds);
 		} else if (strcmp(argv[i], "raw") == 0 && i + 1 < argc) {
-			failed |= raw(atof(argv[++i]));
+			double seconds = atof(argv[++i]);
+
+			if (i + 2 < argc && atof(argv[i + 1]) > 0 && atof(argv[i + 2]) > 0) {
+				frequency[0] = atof(argv[++i]);
+				frequency[1] = atof(argv[++i]);
+			}
+			failed |= raw(seconds);
 		} else if (strcmp(argv[i], "level") == 0 && i + 1 < argc) {
 			peak = atof(argv[++i]);
 			peak = peak < 0 ? 0 : peak > 1 ? 1 : peak;
 			printf("sound_test: the tones from now on at %.2f of full scale\n", peak);
 		} else if (strcmp(argv[i], "system") == 0 && i + 1 < argc) {
-			failed |= system_sound((SystemSoundID)atoi(argv[++i]));
+			system_number = (SystemSoundID)atoi(argv[++i]);
+			failed |= run_deadline("the system sound server", system_step, 20);
 		} else if (strcmp(argv[i], "file") == 0 && i + 1 < argc) {
 			CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)argv[i + 1],
 			    (CFIndex)strlen(argv[i + 1]), false);

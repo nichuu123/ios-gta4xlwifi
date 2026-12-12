@@ -219,6 +219,11 @@ DARWIN_JOBS=${JOBS-"
 # without the job an AudioQueue call fails (268435459) and Darwin has no sound of its own at all: on 12 December
 # `route` said "0 outputs ... the system's output context is missing". MEDIA=0 leaves it out.
 [ "${MEDIA-1}" != 0 ] && DARWIN_JOBS="$DARWIN_JOBS com.apple.mediaserverd"
+# MediaRemote (mediaremoted): the system's now-playing and *route* service. AVAudioSession's route,
+# AVOutputContext (what Control Center shows) and every "where does this sound go" question are its;
+# with it absent the audio session reported "0 outputs" and no output context at all, and an audio queue
+# waited for a route that nothing could name. media_remote=0 leaves it out.
+[ "${MEDIA_REMOTE-1}" != 0 ] && DARWIN_JOBS="$DARWIN_JOBS com.apple.mediaremoted"
 # Bluetooth: bluetoothd at load, BlueTool when bluetoothd asks it (mkjobs.py gives bluetoothd BT_HCI_TRANSPORT).
 # In by default, as wifid is: the S9's and the S9+'s kernels start the chip (bt=7 is a default of both, configs/), and
 # their images were being built without it, so Settings had no Bluetooth there. Where the kernel has no chip (QEMU, the

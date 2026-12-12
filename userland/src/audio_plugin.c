@@ -387,6 +387,29 @@ route_watch(__unused void *unused)
 	return NULL;
 }
 
+/*
+ * HAKIOS_AUDIO_TRACE: say every property the audio server asks this plug-in for, and every answer it
+ * gives. The audio server (mediaserverd) takes a system sound's request and never finishes it, so what
+ * is needed is the last thing it asked for before it stopped asking; those lines say it.
+ */
+static int trace;
+
+static void
+traced(const char *what, AudioObjectID object, const AudioObjectPropertyAddress *a)
+{
+	char fourcc[5];
+
+	if (!trace || a == NULL) {
+		return;
+	}
+	fourcc[0] = (char)(a->mSelector >> 24);
+	fourcc[1] = (char)(a->mSelector >> 16);
+	fourcc[2] = (char)(a->mSelector >> 8);
+	fourcc[3] = (char)(a->mSelector);
+	fourcc[4] = 0;
+	say("hakios: audio: %s object %u '%s' scope %u element %u\n", what, object, fourcc, a->mScope, a->mElement);
+}
+
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
 {
@@ -394,6 +417,7 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	pthread_t watcher;
 
 	host = the_host;
+	trace = getenv("HAKIOS_AUDIO_TRACE") != NULL;
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / HAKIOS_AUDIO_RATE;
 	sink = open(HAKIOS_AUDIO_DEVICE, O_WRONLY);
@@ -774,6 +798,7 @@ static OSStatus
 get_property_data_size(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
     const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier, UInt32 *size)
 {
+	traced("size", object, address);
 	if (address == NULL || size == NULL || !has_property(driver, object, client, address)) {
 		return object < OBJECT_PLUGIN || object > OBJECT_LAST ? kAudioHardwareBadObjectError : kAudioHardwareUnknownPropertyError;
 	}
@@ -787,6 +812,8 @@ get_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
     void *data)
 {
 	struct value v;
+
+	traced("get", object, address);
 
 	if (address == NULL || size == NULL || data == NULL || !has_property(driver, object, client, address)) {
 		return object < OBJECT_PLUGIN || object > OBJECT_LAST ? kAudioHardwareBadObjectError : kAudioHardwareUnknownPropertyError;
@@ -946,6 +973,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 	if (d == NULL || object != d->object) {
 		return kAudioHardwareBadObjectError;
 	}
+	say("hakios: audio: start_io on object %u\n", object);
 	pthread_mutex_lock(&lock);
 	if (d->running++ == 0) {
 		d->anchor = mach_absolute_time();

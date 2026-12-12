@@ -316,7 +316,7 @@ for label in labels:
     # it. The boot of 22 October showed what declining costs: SpringBoard's icons stopped being
     # drawn, because its layers ask for one of those formats and a refused texture is a layer
     # that never appears.
-    for name in ('RWA_PACKED16',):
+    for name in ('RWA_PACKED16', 'HAKIOS_AUDIO_TRACE'):
         if os.environ.get(name):
             job.setdefault('EnvironmentVariables', {})[name] = os.environ[name]
     # bluetoothd's transport, where build.sh BT=1 gives one: its "H4" over its "POSIX" driver, which opens a kernel

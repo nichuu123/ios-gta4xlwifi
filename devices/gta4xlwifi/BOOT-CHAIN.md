@@ -2071,3 +2071,96 @@ So the next step for Darwin's own audio is not the speaker path but the session:
 
 Also worth knowing: the guard's "three seconds of silence" line is the kernel's own end-of-stream rule for the amplifier,
 so a short tone always ends with an explicit stop, and the phrase does not mean the tone was silent.
+
+### esp-225: three notes an ear can count, and every audio service is there
+
+esp-225 plays what an ear can judge before it asks the system anything: 880, 1320 and 1760 Hz at 0.9 of full
+scale, one second each and then two, straight to `/dev/hakios-audio`. The guard took them in:
+
+```
+abox: 8: the guard: peaks in 29490, out 23197 (of 32768); least gain -14.3 dB; peaks limited in 129300 frames
+```
+
+29,490 of 32,768 is the 0.9 the program asked for, so that path plays real sound. `sound_test` also gained
+`probe`, which asks the bootstrap namespace for the audio system's Mach services by name. All of them answer:
+
+```
+sound_test: probe: com.apple.audio.AudioSession      is there (0)
+sound_test: probe: com.apple.audio.AudioQueueServer  is there (0)
+sound_test: probe: com.apple.mediaserverd            is there (0)
+```
+
+So the block of the audio queue is **not** a missing name, which is what esp-224 assumed. `mediaserverd` holds
+every name, and `AudioQueueNewOutput` still does not answer (a 36 s deadline now ends the wait, so the job goes
+on and the log says so).
+
+### the loop without a flash: `hkfb ramdisk` and a 63 MiB ESP
+
+Two things cost a trip through recovery for every test, and neither has to:
+
+- `oem esp` over the cable refuses a 64 MiB image by 1 MiB: its limit is `PAYLOAD_MAX_SIZE - 0x100000`
+  (63 MiB, `0x03f00000`). A 63 MiB image (`mkfs.vfat -C -F 32 -n HAKIOS build/esp-NNN.img 64512`) is taken,
+  and the last MiB of userdata, which no FAT of that size reaches, stays as it was. `oem esp` is also allowed
+  while a kernel runs; the download that follows is not.
+- `oem stop` ends the running kernel, and then `oem esp` + `reboot` boots the new volume. `oem run` after a stop
+  does **not** work: the firmware answers 0 to CPU_ON for the kernel's core, but the core never arrives
+  (`stage 0`), because the kernel it just stopped left that core on. `reboot` resets the machine and is the
+  way back.
+
+`tools/hkfb` gained `ramdisk IMAGE` (oem ramdisk + download + `oem run`) for the case of a ramdisk-only test on a
+machine whose cores are fresh.
+
+### esp-226: the queue blocks even when it goes first, and a 15 s wait for a system sound
+
+esp-226 runs `probe tone 6`, then `ps -A`, then the three notes. The queue still answers nothing after 36 s, so
+the raw path is not what leaves the device in a bad state. `ps` shows `mediaserverd` alive (0.79 s of CPU, not
+spinning).
+
+### esp-227: the system sound server takes the request and never finishes it
+
+esp-227 plays the three notes at 2 s, 2 s and 3 s (a one-second note can end before the amplifiers are out of
+shutdown, and its guard line then reads `peaks in 0`), then asks the system two questions:
+
+```
+sound_test: system sound 1104
+sound_test: system sound 1104: no word of its end in 15 s
+sound_test: the system sound server: answered in 15.1 s
+sound_test: the audio queue (AudioQueueNewOutput, AudioQueueStart): NO ANSWER in 36 s
+```
+
+So `mediaserverd` **is** listening: `AudioServicesPlaySystemSound` returns, the request is taken. What never
+comes is the end of the sound, and the audio queue's answer. Its CPU time is 1.00 s over the whole boot: it is
+waiting, not working. Our HAL is walked by it (`hakios: audio: asked of object 2 (Speaker) ...`) and then never
+asked to play (no `hakios: audio: playing`). The next question is therefore inside mediaserverd's audio engine,
+between the device walk and the first start, not in the names, the session or the speaker path.
+
+### esp-228: a trace of every property, and the audio server stops asking
+
+`audio_plugin.c` now says every property call the audio server makes when `HAKIOS_AUDIO_TRACE` is in the
+environment (`mkjobs.py` passes it to every job), and `start_io` is said in every case. esp-228 shows:
+
+- 361 audio lines, all of them the boot's enumeration: `dev#`, `hidn`, `tran`, `dflt`, `sflt`, `stm#`, `pft `,
+  `pfta`, `srt`/`nsrt`, `ring`, `saft`, `ltnc`, `ctrl`, `scci`;
+- the last line is `get object 9 'hidn'`; after that the plug-in is never asked anything again, and
+  `hakios: audio: start_io` never appears -- not when the system sound is played (`system 1104`, taken and
+  never finished) and not when the audio queue waits;
+- what the server asked for and did not get: `cust`, `cstb`, `clok`, `auto`, `accs`, `taps`, and once
+  `clk#` (the clock device list, which this plug-in has none of).
+- `dflt` and `sflt` on the speaker's output scope are answered true, so the missing default device is not it.
+
+So the wall is inside `mediaserverd`: it finishes enumerating the devices, then never starts one. The
+speaker, its formats and its clock are not the question; the audio server's own engine is.
+
+### esp-229: MediaRemote is not the missing route either
+
+`route` (AVAudioSession's outputs) blocked in esp-224, and AVOutputContext said the system's output context
+was missing. That context and the route are `mediaremoted`'s, and it was not in the job list. esp-229 adds
+`com.apple.mediaremoted` (`MEDIA_REMOTE=0` leaves it out). It starts and runs (pid 9), and nothing changes:
+the system sound is still taken and never finished, the audio queue still answers nothing in 36 s, and
+`sound_test route` still does not print. The three notes play as before (guard peaks in 29490).
+
+The next thing to look at is therefore mediaserverd's own audio engine, after `AudioComponentRegistrar`:
+what the audio server does between "all devices enumerated" and "start the default device". Candidate: the
+`com.apple.audio.AudioComponentRegistrar` and `com.apple.coremedia.volumecontroller.xpc` names are held by
+mediaserverd but its `AudioSession`/`AudioQueueServer` handlers may be armed only once its audio system has
+started -- and that start is what never happens.

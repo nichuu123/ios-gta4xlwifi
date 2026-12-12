@@ -152,7 +152,10 @@ def compile_header(soc):
 
 
 def cell(block, b, verdict):
-    state = {"runs": "runs", "table": "table only", "code": "needs code", "different": "different IP", "unknown": "unknown"}[b["state"]]
+    # any state the block tables use is shown as it is named: a state this line does not know must not
+    # crash the check (it stopped the run at 'not-run', then at 'mfc')
+    state = {"runs": "runs", "table": "table only", "code": "needs code", "different": "different IP",
+             "unknown": "unknown", "not-run": "not run"}.get(b["state"], b["state"])
     if block in verdict and b["state"] == "table" and verdict[block][2]:
         built, have, need, _missing = verdict[block]
         return "%s, %d/%d%s" % (state, have, need, ", built" if built else "")
@@ -176,7 +179,10 @@ def notes(rows):
         out.append("\n### `%s`: %s, %s\n" % (soc, _fields["title"][-1][0], _fields["gpu"][-1][0]))
         out.append("| Block | State | Source | Why |\n|---|---|---|---|")
         for b in BLOCKS:
-            out.append("| %s | %s | %s | %s |" % (b, blocks[b]["state"], blocks[b]["src"], blocks[b]["note"]))
+            # a block a SoC's table does not name at all is "unknown", not a crash: the run stopped twice
+            # here (at 'mfc') before this line said so
+            entry = blocks.get(b, dict(state="unknown", src="(no row)", note="the SoC's table does not name it"))
+            out.append("| %s | %s | %s | %s |" % (b, entry["state"], entry["src"], entry["note"]))
         out.append("")
         out.extend("- %s: %s" % kv for kv in sources.items())
     return "\n".join(out)
@@ -187,7 +193,7 @@ def status(rows):
         built = [b for b in verdict if verdict[b][0]]
         print("%-11s built: %-22s" % (soc, " ".join(built) or "(none)"))
         for b in BLOCKS:
-            state = blocks[b]["state"]
+            state = blocks.get(b, dict(state="unknown"))["state"]
             if b in verdict and not verdict[b][0]:
                 print("  not implemented: %-5s %s%s" % (b, state, ", numbers %d/%d" % verdict[b][1:3] if state == "table" else ""))
             elif b not in verdict and state != "runs" and state != "table":
