@@ -2011,3 +2011,32 @@ That is a `userland/system.apfs` job (select the audio server and its frameworks
 
 Also learned: with `loader_return_after=86400` the run stays up, and `fastboot oem log` + `get_staged` still answers
 **while the kernel runs**, so the log can be read at any point of a live run.
+
+### esp-223: the audio server was in the image all along
+
+esp-223 (`cba9fdf0…`, read-back identical) adds one launchd job: **`com.apple.mediaserverd`**, iOS's audio server.
+There was nothing to rebuild in the system image. The investigation that found this:
+
+- no `coreaudiod` exists in the iPadOS 16.5 root filesystem or in its OS cryptex (checked with `7z l` on
+  `sysimage-ipad/rootfs.dmg` and `cryptex.dmg`): on iOS the audio server is `mediaserverd`, not `coreaudiod`;
+- `usr/sbin/mediaserverd` **is** in `userland/system.apfs`, and so is the link
+  `/System/Library/Audio/Plug-Ins/HAL/HakiosAudio.driver -> /redwood/lib/HakiosAudio.driver`;
+- no job started it: `userland/build.sh`'s `DARWIN_JOBS` list and `mkjobs.py` both left it out.
+
+`build.sh` gains `MEDIA=0`-guarded `com.apple.mediaserverd` (next to wifid and configd), and the run shows it:
+
+```
+(pid/8 [mediaserverd]) <Notice>: Service stub created for com.apple.avfaudio.devicetest.service
+hakios: audio: asked of object 2 (Speaker) what it does not have: 'auto' (0x6175746f), scope 'glob', element 0
+hakios: audio: asked of object 9 (Codec) … object 7 (Actuator) … object 5 (Hawking) …
+sound_test: a tone of 1000 and 440 Hz … straight to /dev/hakios-audio
+tas2562: start: both amplifiers out of shutdown  … status playing … stop
+sound_test: 288000 frames written straight to the device
+```
+
+So the audio server runs, our HAL is in its plug-in directory and it walks the device's object tree. The raw tone played
+again. What did **not** happen is the second tone: the job's next word was `route`, which asks `AVAudioSession` for the
+output route and waits on the audio session; it printed nothing, so `tone 6` never started.
+
+esp-224 (`…`) therefore orders the job `sound_test raw 6 wait 2 tone 6 route`: both tones play first, and `route` -- the
+one word that can wait -- comes last.

@@ -1,0 +1,11 @@
+# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
+# Through ABOX (boot-arg abox=8 abox_uaif=2 tas2562=2): six seconds written straight to /dev/hakios-audio, which
+# skips Darwin's audio server, its volume and its processing -- the shortest path from a program to the two TAS2562s.
+# Then `tone 6` plays the same six seconds through an audio queue -- mediaserverd, the audio session, our HAL --
+# the path iOS itself uses; `route` says where Darwin thinks its sound goes, and it goes last because it can wait
+# on the audio session for as long as that takes. The kernel's "abox: 8: iOS plays: starting the amplifiers" and the
+# amplifiers' own start/stop lines say whether they were taken out of shutdown; the ear says whether they played.
+# (The ringer wait is gone: `springboard` waited for com.apple.springboard.ringerstate, which this boot never set,
+# so the job sat in its 600 s loop until loader_return_after=200 ended the run.)
+/redwood/bin/sound_test raw 6 wait 2 tone 6 route
+/bin/ps -A

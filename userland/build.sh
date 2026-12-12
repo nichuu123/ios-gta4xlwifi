@@ -210,6 +210,15 @@ DARWIN_JOBS=${JOBS-"
 # (Count a QEMU run log with its duplicate lines removed: run-darwin.sh prints launchd's log twice.)
 # WIFID=0 leaves it out.
 [ "${WIFID-1}" != 0 ] && DARWIN_JOBS="$DARWIN_JOBS com.apple.wifid"
+# configd: the service that gives en0 an address by DHCP (the net_test wifi job asks it by name). Without
+# it the radio comes up, joins nothing routable, and Settings shows no tick. CONFIGD=0 leaves it out.
+[ "${CONFIGD-1}" != 0 ] && DARWIN_JOBS="$DARWIN_JOBS com.apple.configd"
+# iOS's audio server, mediaserverd: every process's audio goes through it (AVAudioSession, AudioQueue, and
+# VideoToolbox's decoding). It is in the system image (/usr/sbin/mediaserverd) and our device is already in the
+# server's plug-in directory (/System/Library/Audio/Plug-Ins/HAL/HakiosAudio.driver -> /redwood/lib/...), but
+# without the job an AudioQueue call fails (268435459) and Darwin has no sound of its own at all: on 12 December
+# `route` said "0 outputs ... the system's output context is missing". MEDIA=0 leaves it out.
+[ "${MEDIA-1}" != 0 ] && DARWIN_JOBS="$DARWIN_JOBS com.apple.mediaserverd"
 # Bluetooth: bluetoothd at load, BlueTool when bluetoothd asks it (mkjobs.py gives bluetoothd BT_HCI_TRANSPORT).
 # In by default, as wifid is: the S9's and the S9+'s kernels start the chip (bt=7 is a default of both, configs/), and
 # their images were being built without it, so Settings had no Bluetooth there. Where the kernel has no chip (QEMU, the
