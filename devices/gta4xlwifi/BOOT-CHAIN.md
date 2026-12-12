@@ -2164,3 +2164,36 @@ what the audio server does between "all devices enumerated" and "start the defau
 `com.apple.audio.AudioComponentRegistrar` and `com.apple.coremedia.volumecontroller.xpc` names are held by
 mediaserverd but its `AudioSession`/`AudioQueueServer` handlers may be armed only once its audio system has
 started -- and that start is what never happens.
+
+### esp-231 to esp-233: the screen was never dark because iOS failed -- the panel's brightness was never set
+
+The report "it did not reach SpringBoard" was a black screen, and the log said something else: SpringBoard
+spawned (pid 7), connected to backboardd, dismissed the boot overlay and laid out its layers. What never
+happened was a displayed frame worth counting -- and the panel's backlight was never given a value above zero.
+
+What the three boots said:
+
+- **esp-231** (audio server left out, `MEDIA=0 MEDIA_REMOTE=0`): still `fps: 1 presented`. So the audio server
+  was not what kept the screen dark; that was a wrong suspect and it is now ruled out.
+- **esp-232** (`backlight=2 panel_br=128`): the first boot ever with a brightness line in the kernel's log,
+  `decon: brightness 128 sent: code 1524/3030 (05 f4)`, and `fps: 10 presented`. But iOS took the brightness
+  over (backlight=2 is the step that applies what CoreBrightness asks) and asked for 0.05, then 0.000:
+  `backlight factor:0.000000` twice and a second `Set Blanked: YES`. The screen went dark 40 s after it lit.
+  **iOS's own brightness is the number that is wrong here, not the panel.**
+- **esp-233** (`backlight=1 panel_br=128`): brightness 128 is sent at start and iOS cannot take it back
+  (backlight=1 says what is asked and applies nothing), and the screen stays lit: `fps: 37 presented`, one
+  `Set Blanked` at boot and none after. A screenshot of the framebuffer (`fastboot oem screenshot`) shows
+  the Settings page with the clock at 5:34: the system is at its own UI, drawn by its own compositor.
+
+So the working boot line has two words this port did not have:
+
+```
+backlight=1 panel_br=128
+```
+
+`panel_br=N` sets the panel's brightness once, at the display driver's start (DCS 0x51 over DSIM0); it is what
+makes the screen visible at all on this phone. `backlight=2` must **not** be used until iOS's own brightness is
+right, because it hands the display to CoreBrightness, which asks for zero in this environment (there is no
+ambient light sensor to read). The working line is kept in `devices/gta4xlwifi/configs/cmdline-ipad.txt`.
+
+Judge this by the picture, not by the log alone: `fps: 1 presented` and a lit panel look the same in words.

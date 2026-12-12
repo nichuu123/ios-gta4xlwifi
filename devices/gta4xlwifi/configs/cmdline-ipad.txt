@@ -1,0 +1,2 @@
+bootcpu=1 cpus=8 core0=1 ufs=2 wifi=1 early_log=1 usb_log=1 rd=md0 system_apfs=ufs_SYSTEM loader_return_after=86400 max_cpumon_percentage=100 max_cpumon_interval=86400 exynos_keys=1 hx83102=1 hx83102_poll_us=2000 hx83102_log=1 epen=1 epen_steps=3 rt5665=1 a51gpu=8 a51gpu_keep=1 a51gpu_gates=1 a51gpu_pll=572 abox=8 abox_secs=6 abox_gain=96 abox_uaif=2 tas2562=2 a51wifi=8 a51wifi_trace=1 fbwidth=1200 fbheight=2000 fb_native=0 decon=1 backlight=1 fps_log=1 ipad=1
+ panel_br=128

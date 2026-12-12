@@ -1,13 +1,8 @@
 # Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
-# First the three notes an ear can count: 880, 1320 and 1760 Hz, two seconds each and then three, at 0.9
-# of full scale, straight to /dev/hakios-audio (boot-arg abox=8 abox_uaif=2 tas2562=2). Sound first, so a
-# boot that says nothing else still says whether the amplifiers play; the kernel's
-# "abox: 8: the guard: peaks in ..., out ..." line says what it took in -- peaks in 0 means silence.
+# The three notes an ear can count: 880, 1320 and 1760 Hz, two seconds each and then three, at 0.9 of full
+# scale, straight to /dev/hakios-audio (boot-arg abox=8 abox_uaif=2 tas2562=2). Nothing here waits on
+# Darwin's audio server, which this build leaves out (MEDIA=0 MEDIA_REMOTE=0): the question of this boot is
+# whether the screen draws again when the audio server is gone (esp-221 drew 10 frames, every boot since it
+# was added drew 1).
 /redwood/bin/sound_test level 0.9 raw 2 880 880 wait 1 raw 2 1320 1320 wait 1 raw 3 1760 1760
-# Then the audio system's Mach services, one line each, and the two requests that have to travel to
-# mediaserverd: a system sound (its SystemSoundServer) and an audio queue (AudioSession, AudioQueueServer).
-# Each has a deadline, so a service that does not answer is a line in this log, not a job that stops.
-/redwood/bin/sound_test probe
-/redwood/bin/sound_test system 1104
-/redwood/bin/sound_test probe tone 6
 /bin/ps -A
