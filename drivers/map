@@ -15,6 +15,7 @@ input    bsd/dev/hakios.buttons.c
 input    bsd/dev/hakios.exynos_keys.c
 input/touch bsd/dev/hakios.s6sy761.c
 input/touch bsd/dev/hakios.hx83102.c
+input/touch bsd/dev/hakios.epen_w90xx.c
 input/ssp bsd/dev/hakios.ssp.c
 input/ssp bsd/dev/hakios.bcm_shub.h
 virtio   bsd/dev/hakios.virtio_input.c

@@ -328,6 +328,11 @@ hakios_input_init(void)
 	hakios_exynos_keys_init();
 	hakios_hx83102_init();
 	{
+		/* boot-arg epen=1: the S-Pen's own digitiser (drivers/input/touch/hakios.epen_w90xx.c) */
+		extern void hakios_epen_init(void);
+		hakios_epen_init();
+	}
+	{
 		/*
 		 * Ask the always-on power processor (drivers/soc/exynos/hakios.exynos_acpm.c) and, if it answers, read the
 		 * PMIC's first registers. The PMIC's rails, the Speedy buses (the RT5665 codec's) and the AUD clocks all go

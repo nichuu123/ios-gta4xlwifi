@@ -29,6 +29,13 @@ driver HX83102
 	help    the Galaxy Tab S6 Lite's touch screen: a Himax HX83102E on the Exynos 9611's SPI6 (USI_PERI_SPI0), reset on
 	help    gpg1-4 and IRQ on gpa0-0 (hx83102=1; hx83102_steps=N, 4 steps)
 
+driver EPEN_W90XX
+	bases   xnu-8796 xnu-12377
+	file    bsd/dev/hakios.epen_w90xx.c
+	requires EXYNOS_HSI2C
+	help    the Galaxy Tab S6 Lite's S-Pen: a Wacom W9019 digitiser on the Exynos 9611's CMGP HSI2C 6, address 0x56
+	help    (epen=1; epen_steps=N, 3 steps; epen_log=1 says every report; epen_poll_us)
+
 driver S6SY761
 	file    bsd/dev/hakios.s6sy761.c
 	requires EXYNOS_HSI2C EXYNOS_ACPM
