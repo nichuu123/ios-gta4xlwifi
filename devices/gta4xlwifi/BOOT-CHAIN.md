@@ -2040,3 +2040,34 @@ output route and waits on the audio session; it printed nothing, so `tone 6` nev
 
 esp-224 (`…`) therefore orders the job `sound_test raw 6 wait 2 tone 6 route`: both tones play first, and `route` -- the
 one word that can wait -- comes last.
+
+### esp-224: one tone, and the audio queue that waits for a session nothing provides
+
+esp-224 (`5364663a…`, read-back identical) plays the raw tone exactly as esp-222 did -- and this run's ABOX guard says
+the data was real sound, not silence:
+
+```
+sound_test: a tone of 1000 and 440 Hz at 0.50 of full scale for 6.0 s, straight to /dev/hakios-audio
+tas2562: start: both amplifiers out of shutdown (power control 0x00)
+abox: 8: the guard: peaks in 16383, out 19322 (of 32768); least gain -11.3 dB; peaks limited in 0 frames
+abox: 8: three seconds of silence: stopping the amplifiers; what iOS wrote peaked at 16383 of 32768
+tas2562: stop: both amplifiers shut down (power control 0x02)
+sound_test: 288000 frames written straight to the device
+```
+
+16,383 is half of 32,768: the kernel saw exactly the amplitude the program asked for, and the amplifier path took it out.
+
+The second tone, `tone 6` through `AudioQueue`, never started: nothing was printed between the end of the raw tone and
+the end of the log, and `tone()` prints its `AudioQueueStart:` line immediately after starting the queue. So the program
+is inside `AudioQueueNewOutput()`, waiting. Two facts from the same run:
+
+- **`com.apple.audio.AudioSession` has no provider.** Nothing in the log creates or answers that name (in earlier runs
+  wifid's lookup of it failed with "No such process"), and an audio queue is built on top of that session.
+- `mediaserverd` is up and has our device: `hakios: audio: asked of object 2 (Speaker) … object 9 (Codec) … object 7
+  (Actuator)`.
+
+So the next step for Darwin's own audio is not the speaker path but the session: find which process claims
+`com.apple.audio.AudioSession` in Apple's image (SpringBoard's job or mediaserverd's) and why it does not register here.
+
+Also worth knowing: the guard's "three seconds of silence" line is the kernel's own end-of-stream rule for the amplifier,
+so a short tone always ends with an explicit stop, and the phrase does not mean the tone was silent.
