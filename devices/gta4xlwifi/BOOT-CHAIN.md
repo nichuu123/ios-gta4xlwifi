@@ -1975,3 +1975,39 @@ esp-222 (`47b75a38…`) changes the job and the run length, nothing in the kerne
   (`apfs.py cat userland/root.apfs /etc/rc.jobs`).
 - `loader_return_after=86400` instead of 200, so a run lasts as long as the tablet is on and the ear has time; the log
   is read with `fastboot oem log` while it runs.
+
+### esp-222: iOS plays through /dev/hakios-audio
+
+esp-222 (`47b75a38…`, read-back identical) is the first run where a program on iOS makes the speakers sound. The demo
+job plays straight to the kernel's device, and the log follows it all the way:
+
+```
+sound_test: a tone of 1000 and 440 Hz at 0.50 of full scale for 6.0 s, straight to /dev/hakios-audio
+tas2562: start: both amplifiers out of shutdown (power control 0x00)
+tas2562: status playing: power control 0x4c active (0x00), 0x4d active (0x00)
+abox: 8: from iOS 288000 frames (0 lost), 288000 fed, 1 periods short of frames
+sound_test: 288000 frames written straight to the device
+tas2562: stop: both amplifiers shut down (power control 0x02)
+```
+
+288,000 frames is six seconds at 48 kHz: the ear and the log agree. **Heard on the tablet: one tone, six seconds.**
+
+The same run says what is still missing for Darwin's own audio path -- the audio queue, not the device:
+
+```
+sound_test: route: 0 outputs, volume 0.00
+sound_test: route: the system's output context is missing, 0 devices
+sound_test: AudioQueueAllocateBuffer: 268435459
+```
+
+`AudioQueue` needs `coreaudiod`, and this system image has no `coreaudiod` at all (`apfs.py ls userland/system.apfs
+/sbin` names no audio daemon; `/System/Library/LaunchDaemons` is a symlink to `/redwood/LaunchDaemons`, and no job there
+starts one). init's own check agrees: `[FAIL] our audio device in the audio server's plug-in directory (the system image
+has none)`. So the second tone is not a kernel or amplifier fault: Darwin has no audio server to ask, and the system
+image carries neither the server nor our `HakiosAudio.driver` in `/System/Library/Audio/Plug-Ins/HAL`.
+
+That is a `userland/system.apfs` job (select the audio server and its frameworks into the 2.6 GB image, and let
+`build.sh` put the HAL driver in the system volume), not a payload job.
+
+Also learned: with `loader_return_after=86400` the run stays up, and `fastboot oem log` + `get_staged` still answers
+**while the kernel runs**, so the log can be read at any point of a live run.
