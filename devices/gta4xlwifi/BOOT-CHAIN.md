@@ -1865,3 +1865,28 @@ field [11:8] = 0x2 → gpb2-0..3 pinmux → the two TAS2562s on hsi2c_3 (0x4c le
 16-bit / I2S, book 0 page 0 only. It still stops at the end of the run: the tone is ABOX's own, played during kernel init,
 not yet what iOS writes. That is the next step for audio (iOS's audio driver has to come through this hook), not a repair.
 
+### esp-215 to esp-219: the raw log never wrote, and why that was not the problem
+
+esp-215 to esp-218 were spent on a raw log of the run, at 63 MiB of userdata (`xnuloader/log.c`). It never appeared: the
+64 MiB read-back of esp-217 and of esp-218 was byte-identical to the image that was flashed, and the region held no
+`HAKIOSLG` header. The reason is in the code, not the storage: `raw_save_log()` runs from `write_logs()`, which runs when
+the kernel **returns** to the loader (`loader_return_after=200`), so a run that ends with the tablet restarted into
+recovery, before those 200 s, leaves nothing behind. `raw_log_every=` only adds a periodic write on top of that.
+Commit `96b16254` (the periodic write) was abandoned for this; the esp-219 boot line has `raw_log_every=0` again.
+
+**The sound fault was found by reading the payload, not the log.** esp-218's `EFI/hakios/payload.bin` holds
+`kernel`, `ramdisk`, `cmdline`, `kernel.ver` -- and its 4,423,680-byte `ramdisk` (the `userland/root.apfs` of that
+build) carries no `aboxsound` job: `abox=8` with no `abox_tone=1` plays no kernel tone, and the launchd job that would
+have played the iOS tone (`/redwood/etc/rc.jobs`) was still the default one. **Nothing asked for sound**, so no
+`abox: 8:` line, no `tas2562: start:`, and nothing to hear. The two amplifiers themselves were last proven good in
+esp-214.
+
+esp-219 (`a0a9f932…`, 64 MiB read-back identical) is esp-218 with a new `ramdisk` built by
+`RC_JOBS=rc.jobs.aboxsound userland/build.sh` (its `/redwood/etc/rc.jobs` runs
+`/redwood/bin/sound_test springboard wait 3 route tone 6 wait 2 raw 6`) and `abox_tone=1` added to the boot line, so
+the kernel's own 6 s tone comes first as the known-good reference and the job's tone follows it. The rest of the boot
+line is unchanged (`abox=8 abox_secs=6 abox_gain=96 abox_uaif=2 tas2562=2`).
+
+The lesson for this board: the payload is an input to every hypothesis about user space. Check what the ramdisk holds
+before a flash (`xnuloader/mkpayload.py` writes it from `userland/root.apfs`; the two must be the same size) -- a
+missing file in it looks exactly like a driver that did not run.
