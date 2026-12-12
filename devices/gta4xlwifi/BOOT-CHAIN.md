@@ -1890,3 +1890,46 @@ line is unchanged (`abox=8 abox_secs=6 abox_gain=96 abox_uaif=2 tas2562=2`).
 The lesson for this board: the payload is an input to every hypothesis about user space. Check what the ramdisk holds
 before a flash (`xnuloader/mkpayload.py` writes it from `userland/root.apfs`; the two must be the same size) -- a
 missing file in it looks exactly like a driver that did not run.
+
+### esp-219 and esp-220: two faults in the inputs, both of them mine
+
+esp-219 was booted and gave the first readable log in a while (`fastboot oem log` + `fastboot get_staged`, 78,481 bytes),
+because the kernel **panicked** and returned to the loader. The amplifiers were not at fault: both TAS2562s were set up,
+every register read back, and the pair was handed to `abox_uaif=2`, 30 s before anything else went wrong.
+
+```
+WARNING: the kernel command line is TRUNCATED: 32 characters of the payload's cmdline did not fit in the 607 the
+kernel has; the last argument is cut
+--- panic on MPIDR 0x0000000000000101: Process 1 exec of /sbin/launchd failed, errno 2 @kern_exec.c:6960
+```
+
+- **The boot line was 32 characters too long** (`BOOT_LINE_LENGTH` 608 in `xnuloader/loader.c`; the loader writes 106
+  characters of its own first). The line the kernel got ended at `ip`: `ipad=1`, `raw_log_every=0` and the new
+  `abox_tone=1` never arrived. Nothing is lost by that, since the tone esp-214 played is step 8's 6 s one (`abox=8
+  abox_secs=6`), not step 7's, so `abox_tone=1` needs no room at all.
+- **The small image had no `/sbin/launchd`.** `userland/build.sh` with no options leaves it out; it exists only in the
+  `ALONE=1` build (see "The small image must be built with ALONE=1" above). The 15:23 rebuild for esp-219 dropped the
+  flag, so `userland/root.apfs` came out 20,480 bytes smaller than esp-214's and process 1 had nothing to exec.
+
+esp-220 (`6e890339…`, 64 MiB read-back identical) fixed both: `userland/root.apfs` from
+`ALONE=1 RC=rc.launchd RC_JOBS=rc.jobs.aboxsound ./build.sh` (4,423,680 bytes, `/sbin/init` and `/sbin/launchd` both
+there, `/redwood/etc/rc.jobs` still ending in
+`/redwood/bin/sound_test springboard wait 3 route tone 6 wait 2 raw 6`), and a boot line without `debug=0x8` (the loader
+writes its own) and without `raw_log_every=0` (its default), 601 of 607 characters.
+
+esp-220's run got further and found the third fault in the inputs:
+
+```
+-- the system image on /dev/ufs_SYSTEM as the root --
+  mount /dev/ufs_SYSTEM: No such file or directory
+[FAIL] mount the system image read only
+...
+ufs: the loader's page at a1818000 is not one this kernel knows (magic 0, version 0, size 0)
+```
+
+The kernel takes the **last** `ufs_shared_pa` on the line, and the payload still carried its own
+`ufs_shared_pa=0x00000000a1818000` from an older, smaller payload. This loader had put its block-service page at
+`a1819000` and wrote that value itself, so the kernel looked at the wrong page, made no `/dev/ufs_SYSTEM`, the system
+image could not be mounted, init fell through to `exec /sbin/launchd.darwin` ("No such file or directory") and stopped.
+The rest of init's 36 checks passed except the audio plug-in one, which needs the system image. **The payload must not
+carry `ufs_shared_pa` at all**; the loader's own value is the one that matches the page it filled.
