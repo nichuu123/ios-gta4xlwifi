@@ -107,13 +107,16 @@ compose_logs(const char *klog, uint64_t klog_len)
 #define RAW_LOG_SIZE     (1ull << 20)
 #define RAW_LOG_MAGIC    0x474C534F494B4148ull /* "HAKIOSLG" */
 
+/* 1: the last raw write went through -- the log is on the storage, so a console echo can be cut to its head */
+static int raw_log_saved;
+
 static void
 raw_save_log(void)
 {
 	static const char16 part[] = u"userdata";
 	static uint8_t buf[RAW_LOG_SIZE] __attribute__((aligned(0x2000)));
 	efi_block_io *bio = find_partition(part);
-	uint64_t bs, len, n;
+	uint64_t bs, len, n, blocks;
 
 	if (bio == NULL) {
 		print("raw log: no userdata BlockIo\n");
@@ -135,8 +138,11 @@ raw_save_log(void)
 	n = len;
 	memcpy(buf + 8, &n, 4);
 	memcpy(buf + 16, staged_data, len);
-	efi_status ws = bio->write_blocks(bio, bio->media->media_id, RAW_LOG_OFFSET / bs, RAW_LOG_SIZE, buf);
+	/* only the blocks the log needs: a write during a run must not hold the storage for a megabyte of nothing */
+	blocks = (16 + len + bs - 1) / bs;
+	efi_status ws = bio->write_blocks(bio, bio->media->media_id, RAW_LOG_OFFSET / bs, blocks, buf);
 	efi_status fs = bio->flush_blocks(bio);
+	raw_log_saved = !EFI_ERROR(ws);
 	print("raw log: wrote %d bytes at %d MiB (%x, flush %x)\n", len, (uint64_t)(RAW_LOG_OFFSET >> 20), ws, fs);
 }
 
@@ -249,15 +255,17 @@ static uint64_t timer_hz(void);
  * loader's own log (log_buf, 32 KB): the kernel's is in the staged log already, behind the loader's. On the S9 the
  * console is UEFI's text console on the panel, a character at a time: a run's log of a megabyte or two takes minutes
  * there. Meanwhile the watchdog is fed (it bit in the middle of the echo before: a reset that loses INFORM3, so the
- * phone came back into BOOT, not TWRP), and where the log is in a RAM log already the echo stops after ECHO_SECONDS.
+ * phone came back into BOOT, not TWRP), and the echo stops after ECHO_SECONDS whatever the machine: a megabyte at a
+ * character at a time took tens of minutes, and the run looked like a hang. The log is on the storage by then
+ * (raw_save_log), so the console shows only its head.
  */
 #define ECHO_SECONDS    20
 
 static void
 echo_kernel_log(const char *klog, uint64_t klog_len)
 {
-	static const char cut[] = "\n[... the rest is in the RAM log: not shown here ...]";
-	uint64_t started = READ_SYSREG(CNTVCT_EL0), limit = ram_log_base != 0 ? ECHO_SECONDS * timer_hz() : 0;
+	static const char cut[] = "\n[... the rest is in the raw log at 63 MiB of userdata: not shown here ...]";
+	uint64_t started = READ_SYSREG(CNTVCT_EL0), limit = ECHO_SECONDS * timer_hz();
 	char16 w[3] = { 0, 0, 0 };
 
 	print("\n== KERNEL LOG ==\n");
@@ -270,8 +278,8 @@ echo_kernel_log(const char *klog, uint64_t klog_len)
 						w[0] = (char16)*c, w[1] = 0;
 						ST->con_out->output_string(ST->con_out, w);
 					}
-					print("\n(the console's echo of the kernel's log stopped after %d s, at byte %d of %d)",
-					    (uint64_t)ECHO_SECONDS, i, klog_len);
+					print("\n(the console's echo of the kernel's log stopped after %d s, at byte %d of %d; raw log %s)",
+					    (uint64_t)ECHO_SECONDS, i, klog_len, raw_log_saved ? "saved" : "NOT saved");
 					break;
 				}
 			}

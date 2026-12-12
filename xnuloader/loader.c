@@ -187,6 +187,11 @@ static int screen_quiet;
  * What it was before the run, to go back to.
  */
 static int screen_quiet_before_run;
+/*
+ * Write the raw log every this many seconds while a kernel runs (raw_log_every= on the command line; 0: only when the
+ * kernel returns). A run that ends without a return -- the Power button, a reset -- then still leaves its log.
+ */
+static int raw_log_every = 10;
 
 /*
  * Scion's boot screen (docs/boot-screen.md), boot-argument splash=1 in the payload's command line: the screen is the
@@ -1363,6 +1368,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
 	gamut_p3 = 0;
 	adt_layer_s9 = 0;
+	ipad_class = 0;
 	/* a run that does not ask for writes does not get them, whatever an earlier run of this
 	 * loader asked for (the loader stays resident across runs) */
 	block_write_requested = 0;
@@ -1411,6 +1417,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		}
 		gamut_p3 |= starts_with(c, "gamut=p3") && (c == pi.cmdline || c[-1] == ' ');
 		adt_layer_s9 |= starts_with(c, "adt_layer=s9") && (c == pi.cmdline || c[-1] == ' ') && (c[12] == 0 || c[12] == ' ');
+		ipad_class |= starts_with(c, "ipad=1") && (c == pi.cmdline || c[-1] == ' ') && (c[6] == 0 || c[6] == ' ');
 		/*
 		 * ufs=3: served as ufs=2. The kernel reads its references through this service, then its own driver takes
 		 * the controller (drivers/storage/ufs/hakios.ufs.c, ufs_nufs_start); while the page says its list is in, nothing
@@ -1504,6 +1511,17 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		}
 	}
 	for (const char *c = pi.cmdline; *c; c++) {
+		/* (no break: loader_return_after= may follow it) */
+		if ((c == pi.cmdline || c[-1] == ' ') && starts_with(c, "raw_log_every=") && c[14] >= '0' && c[14] <= '9') {
+			const char *d = c + 14;
+
+			raw_log_every = 0;
+			for (; *d >= '0' && *d <= '9'; d++) {
+				raw_log_every = raw_log_every * 10 + (*d - '0');
+			}
+			c = d - 1;
+			continue;
+		}
 		if (starts_with(c, "loader_return_after=")) {
 			for (c += 20; *c >= '0' && *c <= '9'; c++) {
 				kernel_budget = kernel_budget * 10 + (uint64_t)(*c - '0');
@@ -1766,8 +1784,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		dt_prop(&w, "hakios-extra-ram", extra_reg, (uint32_t)(extra_ram_count * sizeof(extra_reg[0])));
 	}
 	dt_prop_u32(&w, "debug-enabled", 1);
-	/* what MobileGestalt answers "main screen scale" from: 3 device pixels per point */
-	dt_prop_u32(&w, "display-scale", 3);
+	/* what MobileGestalt answers "main screen scale" from: 3 on the phone, 2 with ipad=1 (172) */
+	dt_prop_u32(&w, "display-scale", ipad_class ? 2 : 3);
 	dt_prop_u32(&w, "display-rotation", 0);
 	/* how the kernel is to ask the firmware for more cores (PSCI) */
 	dt_prop_str(&w, "psci-method", plat->psci_hvc ? "hvc" : "smc");

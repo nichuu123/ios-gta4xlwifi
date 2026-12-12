@@ -989,7 +989,7 @@ static int64_t
 run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const struct kernel_live *live, uint64_t slide,
     uint64_t budget)
 {
-	uint64_t daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_beat = 0, noted = 0;
+	uint64_t daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_raw_log, last_beat = 0, noted = 0;
 	int64_t status;
 	int arrived = 0, watching_only = 0;
 
@@ -1012,7 +1012,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	/* the last argument arrives in that core's x0 */
 	status = psci_call(PSCI_CPU_ON, mpidr, (uint64_t)(uintptr_t)&other_cpu_entry, (uint64_t)(uintptr_t)&other_cpu_start);
 
-	started = last_pet = last_battery = last_beat_at = READ_SYSREG(CNTVCT_EL0);
+	started = last_pet = last_battery = last_beat_at = last_raw_log = READ_SYSREG(CNTVCT_EL0);
 	print("core %x: the firmware answers %d to the request to start it\n", mpidr, (uint64_t)status);
 	if (PLAT->log_other_cpu) {
 		flush_log();
@@ -1130,6 +1130,20 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			}
 		} else {
 			for (volatile int i = 0; i < 20000; i++) {
+			}
+		}
+		/*
+		 * The raw log as it stands while the kernel runs: a run that ends without a return (the Power button, a reset)
+		 * then still leaves what was written before that. It goes through UEFI's own transfer list, so never while the
+		 * kernel's is in the controller (ufs_native=). The kernel's log is read where the kernel keeps it; its newest
+		 * bytes may still be only in that core's own cache, which is why the last line or two can be missing from a
+		 * write made during the run.
+		 */
+		if (raw_log_every > 0 && arrived && live != NULL && seconds_since(last_raw_log) >= (uint64_t)raw_log_every) {
+			last_raw_log = READ_SYSREG(CNTVCT_EL0);
+			if (hc_list_is_uefis()) {
+				compose_live_log(live, slide);
+				raw_save_log();
 			}
 		}
 	}
