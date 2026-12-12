@@ -361,6 +361,12 @@ hakios_input_init(void)
 		hakios_rt5665_init();
 	}
 	{
+		/* boot-arg tas2562=N: the speakers' amplifiers on hsi2c_3, handed to ABOX's UAIF2
+		 * (drivers/audio/codec/hakios.tas2562.c) */
+		extern void hakios_tas2562_init(void);
+		hakios_tas2562_init();
+	}
+	{
 		/* the A51's drivers for this same SoC: the GPU (a51gpu=N) and Wi-Fi (a51wifi=N), each opt-in by boot-arg */
 		extern void hakios_a51gpu_init(void);
 		extern void hakios_a51wifi_init(void);

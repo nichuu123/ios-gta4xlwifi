@@ -77,6 +77,7 @@ audio    bsd/dev/hakios.guard.c
 audio/abox bsd/dev/hakios.exynos_abox.c
 audio/codec bsd/dev/hakios.max98512.c
 audio/codec bsd/dev/hakios.rt5665.c
+audio/codec bsd/dev/hakios.tas2562.c
 audio/codec bsd/dev/hakios.cs47l93.c
 
 power    bsd/dev/hakios.battery.c

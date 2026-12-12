@@ -43,6 +43,11 @@ standard bsd/dev/hakios.rt5665.c
 	help    the Galaxy Tab S6 Lite's codec, a Realtek RT5665 at i2c_6 0x1b (rt5665=1): reads its identification
 	help    registers over the two pins the device tree gives the bus (gpp1-4 SDA, gpp1-5 SCL) and writes nothing
 
+standard bsd/dev/hakios.tas2562.c
+	bases   xnu-8796 xnu-12377
+	help    the Galaxy Tab S6 Lite's speaker amplifiers, two TAS2562s at hsi2c_3 0x4c/0x4d (tas2562=N): 1 a look,
+	help    2 set up for 48 kHz, 2 x 16 bits, I2S and handed to ABOX's UAIF2 (abox_uaif=2), which turns them on
+
 standard bsd/dev/hakios.scsnd.c
 	bases   xnu-8796 xnu-12377
 	help    SCSND: what iOS plays, to the Scion app's audio ring in the shared framebuffer (patch 1401)

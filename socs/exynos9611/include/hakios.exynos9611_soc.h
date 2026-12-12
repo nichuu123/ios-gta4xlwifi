@@ -83,8 +83,80 @@
 
 /* GPU: Mali-G72 MP3 @ 0x11500000 (TAB: mali@11500000, Bifrost 6.2.2 r0p1) */
 #define EXYNOS_MALI_PA                          0x11500000UL    /* TAB */
-/* the G3D block's DTZPC (Samsung's device-tree security controller) offset: not in the 9611 sources above */
-/* EXYNOS_MALI_DTZPC_G3D: absent */
+/*
+ * The G3D's clock controller and its registers. From Samsung's cmucal-sfr.c, SFR_BLOCK(G3D, 0x11430000, 0x8000):
+ * PLL_LOCKTIME_PLL_G3D 0x0000, PLL_CON0_MUX_CLK_G3D_SWITCH_USER 0x0100, PLL_CON2_MUX_CLK_G3D_SWITCH_USER 0x0108,
+ * PLL_CON0_PLL_G3D 0x0120, CLK_CON_MUX_G3D_BUSD 0x1004, CLK_CON_DIV_G3D_BUSP 0x1804. The 9810's block has its PLL at
+ * +0x140 and +0x148 instead, so the Mali driver takes these two from here.
+ */
+#define EXYNOS_CMU_G3D_PA                       0x11430000UL
+#define EXYNOS_GPU_PLL_CON0                     0x0120
+#define EXYNOS_GPU_PLL_CON2                     0x0108
+/*
+ * The pd-g3d power domain: this tablet's DTB has pd-g3d@11864060 (cal_id 0xb1380005), so the PMU's G3D registers are
+ * configuration +0x4060 and status +0x4064 (its mali node has gpu_pmu_status_reg_offset = <0x4064>), and the SMC the
+ * domain needs is <0x11410204>.
+ */
+#define EXYNOS_GPU_PMU_G3D_CONFIGURATION        0x4060
+#define EXYNOS_GPU_PMU_G3D_STATUS               0x4064
+#define EXYNOS_MALI_DTZPC_G3D                   0x11410204u
+
+/*
+ * ABOX and its audio clocks. From the tablet's own device tree: abox@14A50000 with reg-names "sfr" (0x14A50000),
+ * "sysreg" (0x14810000) and "sram" (0x14B00000, 0x35000), abox_gic@14AF0000 ("gicd" 0x14AF1000, "gicc" 0x14AF2000),
+ * sysmmu@14920000, pinctrl_2@14A60000 (gpb0..gpb2), and pd-dispaud@11864000 with cal_id 0xb1380006 and
+ * need_smc = <0x14810204>. The audio clock block itself is Samsung's DISPAUD (cmucal-sfr.c:
+ * SFR_BLOCK(DISPAUD, 0x14980000, 0x8000)), and the offsets below are that file's: PLL_AUD at PLL_CON0 0x0160 with
+ * PLL_CON3 0x016C and LOCKTIME 0x0000, its mux PLL_CON0_MUX_CLKCMU_DISPAUD_AUD_USER 0x0100 (PLL_CON2 0x0108),
+ * DIV_CLK_AUD_AUDIF 0x1800, DIV_CLK_AUD_UAIF0 0x1824, UAIF1 0x1828, UAIF2 0x182C, DIV_CLK_AUD_BUSP 0x1830, the UAIF
+ * gates 0x2000/0x2004/0x2008 and their reset-n-sync gates 0x2010/0x2014/0x2018, the ABOX clocks 0x2020 (ACLK), 0x2024
+ * (BCLK_DSIF), 0x2028 (BCLK_SPDY), 0x202C (CCLK_ASB), 0x2034 (CCLK_DBG), 0x2038 (OSC_SPDY), the SMMU's 0x20B0, and the
+ * QCH gate in CORE: QCH_CON_LHS_AXI_P_DISPAUD_QCH 0x3170.
+ */
+#define EXYNOS_CMU_AUD_PA                       0x14980000UL
+#define EXYNOS_ABOX_SFR_PA                      0x14A50000UL
+#define EXYNOS_ABOX_SYSREG_PA                   0x14810000UL
+#define EXYNOS_ABOX_SRAM_PA                     0x14B00000UL
+#define EXYNOS_ABOX_GICD_PA                     0x14AF1000UL
+#define EXYNOS_ABOX_GICC_PA                     0x14AF2000UL
+#define EXYNOS_GPIO_AUD_PA                      0x14A60000UL
+#define EXYNOS_ABOX_SYSMMU_PA                   0x14920000UL
+#define EXYNOS_ABOX_ABOX_DTZPC_ARG              0x14810204u
+#define EXYNOS_ABOX_PMU_AUD_CONFIGURATION       0x4000          /* pd-dispaud@11864000: its reg, then status +4 */
+#define EXYNOS_ABOX_PMU_AUD_STATUS              0x4004
+#define EXYNOS_ABOX_CMU_PLL_LOCKTIME            0x0000
+#define EXYNOS_ABOX_CMU_PLL_CON0                0x0160          /* PLL_AUD */
+#define EXYNOS_ABOX_CMU_PLL_CON3                0x016C
+#define EXYNOS_ABOX_CMU_MUX_AUD                 0x0100          /* PLL_CON0_MUX_CLKCMU_DISPAUD_AUD_USER */
+#define EXYNOS_ABOX_CMU_DIV_AUDIF               0x1800
+/* 0x1808, not 0x1804: 0x1804 is not a register of this SoC's DISPAUD block, and reading it faulted the bus
+ * (ESR 0xbf000002, ELR in _cmu_ratio, esp-207). cmucal-sfr.c: CLK_CON_DIV_DIV_CLK_AUD_BUS 0x1808 [2:0]. */
+#define EXYNOS_ABOX_CMU_DIV_BUS                 0x1808
+#define EXYNOS_ABOX_CMU_DIV_BUSP                0x1830
+#define EXYNOS_ABOX_CMU_DIV_UAIF0               0x1824
+#define EXYNOS_ABOX_CMU_DIV_UAIF1               0x1828
+#define EXYNOS_ABOX_CMU_DIV_UAIF2               0x182C
+#define EXYNOS_ABOX_CMU_MUX_UAIF0               0x1010
+#define EXYNOS_ABOX_CMU_MUX_UAIF1               0x1014
+#define EXYNOS_ABOX_CMU_MUX_UAIF2               0x1018
+#define EXYNOS_ABOX_CMU_GATE_BCLK_UAIF0         0x2000
+#define EXYNOS_ABOX_CMU_GATE_BCLK_UAIF1         0x2004
+#define EXYNOS_ABOX_CMU_GATE_BCLK_UAIF2         0x2008
+#define EXYNOS_ABOX_CMU_GATE_UAIF0              0x2010
+#define EXYNOS_ABOX_CMU_GATE_UAIF1              0x2014
+#define EXYNOS_ABOX_CMU_GATE_UAIF2              0x2018
+#define EXYNOS_ABOX_CMU_GATE_ACLK               0x2020
+#define EXYNOS_ABOX_CMU_GATE_SMMU               0x20B0
+#define EXYNOS_ABOX_QCH_DISPAUD                 0x3170          /* CORE block */
+#define EXYNOS_ABOX_CMU_DIV_BUSY                (1u << 16)
+#define EXYNOS_ABOX_CMU_MUX_CPU                 0x1004          /* CLK_CON_MUX_MUX_CLK_AUD_CPU */
+#define EXYNOS_ABOX_CMU_DIV_PLL                 0x180C          /* DIV_CLK_AUD_CPU (this SoC has no DIV_CLK_AUD_PLL) */
+#define EXYNOS_ABOX_CMU_GATE_RSTN_UAIF1         0x2014
+#define EXYNOS_ABOX_CMU_QCH_ACLK                0x3014          /* QCH_CON_ABOX_QCH_S_ACLK */
+#define EXYNOS_ABOX_CMU_QCH_BCLK0               0x3018
+#define EXYNOS_ABOX_CMU_QCH_BCLK1               0x301C
+#define EXYNOS_ABOX_CMU_QCH_GPIO                0x3040          /* QCH_CON_GPIO_DISPAUD_QCH */
+#define EXYNOS_ABOX_GPIO_GPB0                   0x0000          /* pinctrl_2@14A60000, gpb0 is its first bank */
 
 /* The ALIVE pin controller: the tablet's own DTB has pinctrl_0: pinctrl@11850000, and Linux's exynos9610 bank table puts
  * etc0/gpa0/gpa1/gpa2/gpq0 at 0x000/0x020/0x040/0x060/0x080 within it -- the same 0x20 stride the 9810 header uses. */
@@ -134,6 +206,9 @@
 #define HAKIOS_SOC_HAS(name)                    HAKIOS_SOC_HAS_##name
 #define HAKIOS_SOC_HAS_DECON_PA                 0   /* DECON-F: a different register map, see above */
 #define HAKIOS_SOC_HAS_DPP_PA                   0
+/* The ABOX's clock block is this SoC's DISPAUD (0x14980000), not the 9810's AUD: the driver's 9611 branch is the
+ * one with PLL_AUD at +0x160 and the UAIF dividers at +0x1824/0x1828/0x182C. */
+#define HAKIOS_SOC_HAS_ABOX_CMU_DISPAUD          1
 #define HAKIOS_SOC_HAS_DPU_DMA_PA               0
 #define HAKIOS_SOC_HAS_UFS_HCI_PA               1
 #define HAKIOS_SOC_HAS_APM_MBOX_PA              1   /* the ACPM mailbox at 0x11900000 (see above) */

@@ -1114,3 +1114,754 @@ So for the first time the window server hands frames over on this tablet: 25 to 
 are presented into the boot framebuffer, drawn on the CPU (no GPU: `gpu: none`), about 15 ms a
 frame. The tablet's bench hooks still report `window server hooks INCOMPLETE` (their offsets are for
 another cache) and are not needed for this path.
+
+## 11 December 2026: the last image panicked at 38 s — it had no root image
+
+The owner's report of the 10 December build ("text for a long while, then paragraphs of broken lines, then
+`== log completed ==`") is a panic, not a long boot. The log (`fastboot oem log` + `get_staged`, 52,602 bytes) says:
+
+    layout: payload 9c000000..9fffffff (moved), kernel 883004000..8842c7fff, ramdisk 8842c8000..8842c7fff …
+    --- panic on MPIDR 0x1: IOFindBSDRoot: specified root memory device, md0, has not been configured @IOKitBSDInit.cpp:872
+    panic(cpu 0 caller 0xfffffff007a75ce4): … @IOKitBSDInit.cpp:872
+    == END OF LOG ==
+
+`ramdisk 8842c8000..8842c7fff` is an empty range: the payload was built with `kernel=hakios-kernel` only.
+The command line still had `rd=md0`, so the kernel looked for a memory root it did not have. The working image
+before it (`f214ee5a…`) carried `ramdisk=userland/root.apfs` (4,407,296 B). Nothing about touch or the clocks
+is proven by this run: the kernel stopped before the drivers started.
+
+`xnuloader/mkpayload.py` now refuses that build: `rd=` in the command line with no `ramdisk=FILE` item exits
+with `the command line has rd= but no ramdisk=FILE: the kernel would find no root`.
+
+`build/esp-165d.img`, 67,108,864 B, SHA-256 `b099d67f7e4faac26c8931fb81546600a024fbd7e911ab4d66b07d42a2b37fca`,
+has the same kernel (touch sampling every 2 ms with calibration arguments, `cpufreq_lit=1690000
+cpufreq_big=1794000`) and the root image: `cmdline (344), kernel (15536872), kernel.ver, ramdisk (4407296)`.
+It is built and hashed, not written to the tablet.
+
+### The same image, written and booted (11 December 2026)
+
+`build/esp-165d.img` was written to `userdata` from Lineage recovery over adb, read back with the same SHA-256,
+and booted. This time the kernel reaches user space and stays: `Darwin 22.5.0 iPhone10,3`, the system image on
+`ufs_SYSTEM` as the root, launchd, backboardd, SpringBoard, wifid and lsd all run (`cputop: 130% in all`), 7 CPUs
+online. Log `/tmp/log-165d2.txt` (262,995 bytes), taken through the live channel (`usb_log=1`).
+
+Three things the log settles:
+
+- **The touch chip answers now.** `IC ID at 0x900000d0: 00 2c 10 02`, `CID major 0xa55a0a17`, `firmware major
+  0x08020157`, 69 SPI transfers with 0 errors, and a report of 56 bytes (all zero with no finger on the glass).
+  Whether a finger lands where the screen shows it is not yet known: no `hx83102: raw …` line is in this log, so
+  nothing touched the glass while the samples were being logged. The driver now samples every 2 ms and can be
+  calibrated from the boot args (`hx_x_min/max`, `hx_y_min/max`, `hx_swap`, `hx_flip_x/y`).
+- **The CPU clock request does not work, and the reason is general.** Both DVFS calls fail with error 60
+  (ETIMEDOUT): `dvfs: the A55s (cpucl0): 0 kHz (60) -> asked 1690000 kHz (60) -> now 0 kHz (60)`, and the same for
+  the M3s. The PMIC's channel is silent too (`acpm: the PMIC did not answer on channel 2 (Speedy)`). No ACPM
+  *request* has ever been answered on this tablet; only the SRAM tables are readable (the `bus: DVFS …` lines).
+  `request_queue()` now prints the queue's own indices and the words it sent, once a channel, when a request times
+  out: whether the APM read the request (its `in_rear`) and whether it made an answer (its `out_front`) says which
+  half is wrong. CPU rate, the GPU's G3D clock and the audio block's clocks all go through this same path.
+- **The window server presents frames, then idles.** `fps: 2 presented, 2 drawn … drawing 13914 us a frame` and then
+  `fps: idle (0 refreshes in the last second; boot framebuffer)`: two frames were drawn on the CPU and nothing
+  asked for more. The GPU is still `a51gpu=3` (its step 3 SMC answers 0), and Wi-Fi still reports the firmware's own
+  panic record (`a51wifi: dump panic`).
+
+### The screen, the touch area, the S-Pen and the DVFS channel (11 December 2026)
+
+Not booted yet: this section records what changed in the source, not what a run showed.
+
+- **One rectangle for the picture and the touch.** The screen is the panel: 1200 x 2000 pixels, which is what
+  S-Boot scans out and what the boot's `fbwidth=1200 fbheight=2000` tells the iOS side. The touch driver now reads
+  those same two numbers and maps the chip's 0..1199 x 0..1999 report across the whole picture, so the touch area
+  and the screen cannot disagree. A line at start says it: `hx83102: the screen is 1200 x 2000 pixels and the touch
+  fills it`.
+- **Why a tap or a swipe felt unstable, and the three changes.** The chip rewrites its 56-byte report on every scan
+  (about 120 a second) and the old loop read it every 2 ms, so many samples were read halfway through a write and
+  carried a coordinate from one scan and a count from another. Now
+  - the report is read when the chip's IRQ line is low, and at least every 8 ms otherwise (a tap still works when
+    the line sticks high);
+  - a sample whose coordinate is implausibly far outside the panel is dropped as torn (`plausible()`), where it used
+    to be clamped to the edge and looked like a finger jumping to a corner;
+  - a finger is lifted only after three samples in a row miss it (one torn frame used to lift and re-press it), and a
+    finger that has not moved 2 pixels (`hx_deadband`) sends no MOVE, so the hand's tremor is not a swipe.
+  The minute's line now ends with the torn samples: `… %llu torn, IRQ low` .
+- **The S-Pen has a driver.** `drivers/input/touch/hakios.epen_w90xx.c`: the Wacom W9019 on CMGP HSI2C 6
+  (0x11D40000, USI_2 mode word 0x11C12020), address 0x56, rail enable gpg3-1, pdct gpg0-1, IRQ gpa2-6, and the
+  device tree's `max_coords = <22560 13536>` and `invert = <0 1 1>`. It reads the 14-byte report (ready bit,
+  x, y, pressure, height, tilt), posts finger 16 to `/dev/hakios-touch`, and `inject.c` sends that record as a stylus
+  (`kIOHIDDigitizerTransducerTypeStylus`) instead of a hand. Off unless `epen=1`; `epen_steps`, `epen_log` and
+  `epen_poll_us` are the usual steps, the per-report log and the period. The queue's record has no pressure field,
+  so a drawing application sees full pressure: pressure and tilt are read and logged only.
+- **DVFS is asked on channel 5.** The tablet's device tree gives `acpm_dvfs` `acpm-ipc-channel = <5>`, and this
+  firmware's channel 5 is a single-slot buffer (type 2). The driver used channel 0, which is a 15-deep queue that
+  is not DVFS's; Samsung's `exynos_acpm_set_rate()` sends `{domain, kHz, FREQ_REQ, 0}` on the node's channel. The
+  driver now takes channel 5 when it is a usable buffer and falls back to 0, and says which one it took.
+- The boot line grows `epen=1` and keeps `fbwidth=1200 fbheight=2000`. The ACPM diagnostic from the previous run is
+  in this build too, so the next boot says whether the APM read a request at all.
+
+`build/esp-166a.img`, 67,108,864 B, SHA-256
+`7216246eb2eb212cc6c92b2a76f66419c8ed8981636f6817658e96d886aa1ed6`: kernel
+`2.1.13-scion-darwin22.5-exynos9611-g43f0fed5-dirty`, `cmdline (364), kernel (15537448), kernel.ver,
+ramdisk (4407296)`. The three changed files compiled (`CC hakios.hx83102.o`, `CC hakios.epen_w90xx.o`,
+`CC hakios.exynos_acpm.o`); the build ended on the usual kext symbol-set failures. It has not been written to
+the tablet.
+
+### `build/esp-166a.img` written and booted (11 December 2026)
+
+Written to `userdata` from Lineage recovery over adb, read back byte for byte (on-device SHA-256 of the first
+64 MiB `7216246e…aa1ed6`), and booted. Log `/tmp/log-166a.txt`, then `/tmp/log-166a2.txt` from the running kernel
+(`usb_log=1`: `fastboot devices` shows `xnuloader` while iOS runs, and the loader's `reboot recovery` does not
+leave it).
+
+- **The screen and the touch area are the same rectangle.** `hx83102: the screen is 1200 x 2000 pixels and the
+  touch fills it; a sample every 2000 us, a move at 2 pixels; raw / range x 0..1199, y 0..1999`. The chip answers
+  (`IC ID 00 2e 10 83`, `sense_off ok`), and its five reports with nothing on the glass are 56 zero bytes. No
+  `finger … down` line is in either log: the glass was not touched while the log was taken, so the aim and the
+  steadiness are still not measured.
+- **DVFS is now asked on channel 5 and still times out.** `acpm: channel 5: owner 4, type 2, a single-slot buffer
+  of 1 x 16 bytes, by interrupt; requests at +0x73b0, answers at +0x7390` and `acpm: the PMIC's channel usable,
+  DVFS's 5 usable`, then `dvfs: the A55s (cpucl0): 0 kHz (60) -> asked 1690000 kHz (60) -> now 0 kHz (60)` and the
+  same for the M3s. So the channel was not the whole problem. The buffer path had no diagnostic of its own; the
+  next build prints the answer slot, `INTSR1` and `INTMR1` when it times out, which says whether the APM read the
+  request and did not answer, or never read it.
+- **The S-Pen's bus is off.** `epen: the pen is out of its holder (pdct high); the bus answered 0 of 0 messages`,
+  `epen-i2c: USI mode 0 (4 is I2C) …` (the write of 4 was lost: the CMGP register block was not clocked), then
+  `epen: the chip did not answer (bus status 0x1)` every 4 ms. The rail, pdct and IRQ pins are read correctly.
+  `build/esp-166b.img` adds CMU_CMGP's four gates (Samsung's cmucal SFR table: CMGP_BUS +0x2000,
+  SYSREG_CMGP2CP +0x205c, I2C_CMGP02 PCLK +0x202c and IPCLK +0x2028, in the block at 0x11C10000).
+
+### `build/esp-166b.img`: a panic in the S-Pen's clock writes (11 December 2026)
+
+Written and booted; the log is `/tmp/log-166b.txt`. The ACPM diagnostic answered its question, and the S-Pen's
+clock-gate attempt ended the boot:
+
+- `acpm: channel 5 (buffer): no answer in 1000000 us to 00010002 00000000 00000001 00000000; INTSR1 0 INTMR1 0,
+  the slot now 00000000 00000000 00000000 00000000`. The APM wrote nothing into the answer slot: it did not answer,
+  and nothing here says it read the request (a single-slot buffer keeps no read index). So the doorbell reaches the
+  mailbox and the APM does not act on it. Channel 5 is not the problem.
+- `epen: step 2: …` and then nothing: **panic on MPIDR 0x102, "Unhandled implementation specific error"**, ESR_EL1
+  `0xbf000002`, at 38 s. The next write in the driver was the CMU_CMGP gate list (0x11C10000 + 0x2000/0x205c/0x202c/
+  0x2028). That block is powered down by the APM, and an access to it raises an SError. `build/esp-166c.img` has
+  the gate list empty again (no CMU_CMGP writes), so the S-Pen bus stays silent but the boot stays up.
+- Everything else matches 166a: the touch chip answers, no finger was on the glass, the codec answers on its
+  bit-banged bus (`vendor ID 1 0x10ec`, `device ID 0x6451`).
+
+### `build/esp-166c.img`: the boot is up and touch works (11 December 2026)
+
+Image SHA-256 `d99eb03452e13a4ec4404d3b6b5739ab06d729423c811b2eba5df412f66f9b00`, log `/tmp/log-166c.txt`.
+No panic: `epen` runs with no CMU_CMGP writes and the system reaches the desktop.
+
+- `hx83102: the screen is 1200 x 2000 pixels and the touch fills it; a sample every 2000 us, a move at 2 pixels`.
+- Touch was used 25 times. A minute line read `15008 looks, 5 reports, 0 errors, 1 torn, IRQ high; seen x 168..1194,
+  y 5..1526`. So the chip answered, the samples were sane, and the fingers lifted.
+- The taps came out in screen pixels inside 1200 x 2000 (`up at 500,1399`, `232,918`, `283,954`, `335,1174`, `450,240`).
+  The `down` line prints the scaled 0..65535 value, the `up` line prints pixels; that is the unit difference, not a jump.
+- `epen-i2c: USI mode 0 (4 is I2C) … gates 0 0 0 0` and `epen: the pen is out of its holder (pdct high); the bus
+  answered 0 of 0 messages`. The pen's block is unclocked, so S-Pen does not work yet.
+- ACPM: `channel 5: owner 4, type 2, a single-slot buffer of 1 x 16 bytes, by interrupt; requests at +0x73b0, answers
+  at +0x7390`, and DVFS still reads 0 kHz. The APM does not answer on that channel.
+
+### `build/esp-166d.img`: the edge scroll (11 December 2026, not yet booted)
+
+The owner reported that a tap near an edge scrolls instead of tapping. Two causes are shut:
+
+- `plausible()` allowed a raw value an *eighth of the range* past the edge (157 units in x). At an edge a torn sample
+  passed, and the next sample jumped back, which UIKit reads as a drag. The slack is now the fixed `EDGE_SLACK` of 24
+  raw units.
+- A new `max_jump` (boot-arg `hx_max_jump`, 120 pixels) holds back any MOVE that crosses more than that between two
+  samples, which a finger cannot do. A second sample that agrees with the held one lets it through (a fast flick), so
+  only a single bad read is dropped. The minute line now says `N held back` too.
+
+Image SHA-256 `3d686a0ee8be4e58345ee6c688a55655510673a90a9636d83309e08817039f14`.
+
+### `build/esp-166e.img`: Wi-Fi firmware panic fix (11 December 2026, not yet booted)
+
+166c ran with no mxconf ring drained (`a51wifi_aux=0`) and the S620 firmware panicked at 58 s: validated R4 panic
+record (version 2, length 0xd4), HIP queues host == firmware (`01 00 01 08 00 08`), tx 0 rx 0. Decoded against
+Samsung's `fw_panic_record.c` / `panic_record_r4_defs.h`: word 2 is the 1M-clock timestamp (~0xb50ff ticks), word 3
+the 32K timestamp, words 4..21 are r0..r12/sp/lr/spsr/pc/cpsr, words 22..25 the panic info. PC `0x000d3158` (and
+`0x000d32c0` on the restart) is the code that ran when it gave up; LR `0x0192911d` / `0x0192bad0`.
+
+Cause: the firmware log stream (4096 4-byte packets at mxconf+152, ring 0x5000) had already taken 165 words before
+step 5 started. Nobody read it, so it fills in under a minute. Samsung's hosts drain it with a thread
+(`mxlog_transport.c`, `mif_stream_read`) and consume every management message (`mxmgmt_transport.c`,
+`mif_stream_peek`/`peek_complete`, each signalling the read bit).
+
+Fix in `drivers/wifi/a51/hakios.a51wifi.c`:
+
+- `wifi_aux_service()` now always drains the log ring and the management to-AP ring (4 x 128-byte packets), on
+  every service-loop pass and during step 5's 3 s wait. The read index is written back and the stream's read bit
+  signalled in `wifi_aux_drain()`, as `mif_stream_read()` does.
+- `a51wifi_aux` now gates only the two gdb rings (bit 1: 0x1000, bit 2: 0x3000); bits 0 and 3 are kept for old
+  values' sake and no longer disable the log/management drains.
+
+Image SHA-256 `459b99d193674302dacd759330ab2aa859ae9c9d374f1153e6d754a24d69ee44`. Cmdline = 166d's plus
+`a51wifi_trace=1` (a line for each signal the service sends, so the last signal before any panic is visible).
+It also carries the 166d touch edge-scroll fix (EDGE_SLACK 24, `hx_max_jump` hold-back), which was never booted.
+
+To test: leave the tablet running 3-5 minutes and tap near the edges. Pass = no `tl: wifi at Ns radio recovery`
+line, no reset loop, and touch does not scroll on edge taps. Then, with a `fw/wifi.conf` (ssid/psk) in the
+ramdisk, the standing join should scan and connect; without it, en0 stays link-down and configd still has no
+network service for en0 (the known `IPConfiguration 0x44e` gap).
+
+## 11 December 2026: the eighth core, and the widget row still off the left edge
+
+`build/esp-183.img` SHA-256 `80e200785aa3e5f30ea4255a1c8520e5b594305fa5a095ec3a945196663c30cf`, payload
+`a80e05750c35bfa7fa51606f3b527fefddd5ba1d09997355b2a16fbecb036f8f`, written from Lineage recovery
+(`dd if=/tmp/hakios-esp.img of=/dev/block/by-name/userdata bs=1M conv=fsync`) and read back identical.
+Command line is esp-182's plus `core0=1`; nothing else changed, no driver was rebuilt.
+
+What the boot log shows (`/tmp/live183.log`):
+
+- `cores for the kernel, in the order it takes them: 1 2 3 100 101 102 103 0` and `early_log: topology: 8 cpus
+  (max id 7), 1 clusters` (esp-181 said 7 cpus, max id 6: core 0, the one the loader stays on, was missing).
+- Core 0 is listed but not started: `psci: cpu 7 (MPIDR 0x0) is the boot loader's core (core0=1): not started now;
+  it comes once the storage no longer needs the loader (ufs=3's switch)`. So the eighth core runs only with `ufs=3`
+  (the kernel's own UFS driver), which this image does not use (`ufs=2`, the loader's).
+- Home screen, screenshot at 1200 x 2000: status bar correct, six-column grid, dock inside the panel, but the widget
+  row starts about 10 pt left of the glass: the weather card's left edge is off-screen and only "No weather data"
+  is readable. The row is not on the six columns' leading inset (24 pt) that the icons use.
+
+Not changed by this image, and why (all read from the same log or from recovery):
+
+- Wi-Fi: `a51wifi_aux` no longer gates anything since 166e; every ring is drained and the S620 firmware still panics
+  at about 58 s with tx 0 rx 0. Unsolved.
+- GPU: `a51gpu: clock step 1` reads ACPM's plugin table, but every ACPM *request* times out on this SoC
+  (`no answer on channel 4 in 100 ms (INTSR1 0, tx rear 0 front 0)`), so `a51gpu_clock=3` never raises G3D and step 4
+  (the GPU's registers) is not taken. The same timeout stops the audio path (`abox: 1: ACPM's AUD DVFS domain (9):
+  not read, error 60`).
+- Audio: the codec is up and readable (`rt5665: vendor ID 1 is 0x10ec`), the TAS2562 is one stereo part at
+  `11d10000.hsi2c` address `0x4c` (`tas2562 7-004c`, channels 0x4c/0x4d) wired to ABOX UAIF2 (`0x14a50520`), and the
+  AUD power domain is already on. No TAS2562 or RT5665 output driver exists in this tree yet, so nothing plays.
+
+## 11 December 2026, second pass: the ACPM attach, against Samsung's own source
+
+`build/esp-184.img` (`e9a7db73…`) was written and booted. Its one change was the GPU driver's ACPM wait, 100 ms to 2 s.
+The log (`/tmp/live184.log`) says the attach request still got no answer at all:
+
+    a51gpu: ACPM request ch=4 seq=1 words=0a010000/00000000/00000000/00000000
+    a51gpu: ACPM: no answer on channel 4 in 2 s (INTSR1 0, tx rear 0 front 0)
+
+Samsung's own driver was then read (LineageOS `android_kernel_samsung_exynos9820`, `drivers/soc/samsung/acpm/`:
+`acpm.c`, `acpm_ipc.c`, `fw_header/framework.h`) and it settles the message format:
+
+- an attach is `cmd[0] = 1 << 25 | plugin_id << 26` (`IPC_PRTC_DP_ATTACH` 25, `IPC_PRTC_ID` 26, three bits), the same
+  bits this driver already sent — so the words were right;
+- Samsung sends it on **the channel its acpm node names**, and `acpm.c:handle_dynamic_plugin()` waits for the reply's
+  own id in `cmd[0]`; the framework's plugin id is word 4 of the framework table (`pid_framework`);
+- `plugins_init()` copies `fw/<name>` to `base_addr & ~1` (this driver does) and attaches every plugin that is
+  `is_attached == 0 && stay_attached == 1` — the fvp and tmu plugins are exactly that.
+
+Also: Linux's own DVFS path sends rate requests **without waiting for a reply** (`response = false` for CPUCL0/1/2,
+MIF, INT), and this driver's `a51_clock_set()` now decides on the clock's read-back instead of on the answer, so a
+silent firmware is no longer read as a failed change. Step 3 still needs the TMU, so the chain is
+attach -> TMU -> clock -> GPU registers.
+
+`build/esp-185.img` (`ecfde10f4946b66045f95542cde0825f2e650cbd380ff5a75c8d28a3103b9f9c`, payload
+`…`, kernel `5831d038…`) is built and not yet written. It picks the attach channel from `pid_framework` (owner of the
+channel) instead of the hard-coded 4, says which channel that is, and prints our queue's and the firmware's indices
+when a request goes unanswered. Nothing else changed.
+
+## 11 December 2026, third pass: every ACPM channel has its own mailbox
+
+`build/esp-186.img` (`2813ccc219d4a144c64f7c9090abd2a25f99bd2202e660b94ad38716ba299f19`, written from recovery and
+read back identical) carried two new things: `acpm_probe=1`, which sends a read-only DVFS get (word 2 = 1) of every
+domain 0..9 on every usable channel, and an attach that tries each channel in turn.
+
+The log (`/tmp/live186.log`) is unambiguous:
+
+    acpm: channel 0: owner 4, ... requests at +0x7110, answers at +0x7010
+    acpm: probe: ch 0 DVFS get 0 -> 60 ... in 0..1 out 0..0 INTSR1 0
+    acpm: probe: ch 1 DVFS get 0 -> 60 ...
+    acpm: probe: ch 2 DVFS get 0 -> 60 ...
+    acpm: probe: ch 5 DVFS get 0 -> 22 ...
+
+No channel but the PMIC's ever answered, and none of them ever read a request. The PMIC (channel 2) does answer, so
+the mailbox and the doorbell are right for it. Samsung's `framework.h` gives the reason: each channel carries its
+own `mbox_addr` (last word but one of `struct channel_info`), and `plat_ops.get_mbox_addr(intr)` hands the firmware
+one mailbox per interrupt. The driver rang `0x11900000` for every channel; that is the PMIC's shard's mailbox.
+
+Fixed in the same pass: `drivers/soc/exynos/hakios.exynos_acpm.c` and `drivers/gpu/mali/hakios.a51gpu.c` now ring
+`channel.mbox_addr` (used only when it looks like a physical address, `0x10000000..0x1fffffff`), and both say the
+address they rang. `build/esp-187.img` (`34dfbfc8a3ed81c3f00f4909193f10d44e30b676c91f4fb73643edb9c8876b03`) is
+built and not yet booted.
+
+Also new: `tools/hkfb` (Rust, rusb) speaks the loader's fastboot so the ESP can be written over USB without
+recovery: `hkfb cmd oem stop`, then `hkfb esp IMAGE`. Two things learned the hard way: a download is refused
+while a kernel runs (`FAILa kernel is running (oem stop ends it)`), and after `oem stop` the loader's bulk OUT
+endpoint stops taking writes for good (every later command times out, `lsusb` still shows `18d1:d00d`), so the
+tablet has to be restarted by hand afterwards.
+
+`build/esp-187.img` booted and settled the mailbox question the other way: every channel's table entry says
+`mailbox 0xa1900000`, which is the APM's own address, not the AP's (the same value channel 3 carried as a queue
+offset). The range guard rejects it and the driver falls back to `0x11900000`. So one mailbox for all channels is
+right, and the shards' silence has another cause.
+
+One bug of mine: 186's probe wrote into queues without checking for room. It advanced `in_front` past the
+firmware's `in_rear` on channels 0 and 2, and after that even the PMIC's Speedy read failed ("acpm: the PMIC did
+not answer on channel 2"). The probe now waits for room like a real request, and it skips the PMIC's channel.
+
+`build/esp-188.img` (`97309388778e73fcb753b93708e23f2453e2643e9a96f61d8c68e08b6d2d991e`, written from recovery and
+read back identical) ran the GPU clock path (`a51gpu=4 a51gpu_clock=3`, so the clock thread runs and the registers
+are not read when it fails). What the log adds:
+
+    a51gpu: ACPM channel 0: id 0 field 1 owner 4 type 1, 15 x 16, mailbox a1900000, poll 1
+    a51gpu: ACPM channel 1: id 1 field 2 owner 4 ...
+    a51gpu: ACPM channel 2: id 2 field 4 owner 8 ...
+    a51gpu: ACPM channel 4: id 4 field 16 owner 1 ...
+    a51gpu: ACPM channel 7: id 7 field 128 owner 16 ...
+    a51gpu: clock: step 1: plugins attached 2b, to attach 14; GPU PLL con0 a0a00412
+
+`field` is `1 << id` on every channel, so the doorbell bit the driver already uses is the one the firmware's
+mailbox status register carries. The attach of plugin 2, tried on channels 4, 0, 1, 2, 5, 6 and 7 at 400 ms each,
+was read by none of them (`our queue read 0 of 1`): only the shard behind the PMIC's channel runs at all in this
+boot. Open: what wakes the other shards (the APM's own peritimer, `EXYNOS_TIMER_APM_TCVR`, whose address is in the
+9610 device tree and is not in this tree).
+
+Not proven, unchanged by this pass: GPU registers, the G3D clock, audio, battery, and Wi-Fi (the S620 firmware
+still panics after about a minute with tx 0 rx 0).
+
+## 11 December 2026, fourth pass: the tablet's own device tree, from Lineage recovery
+
+The tablet was in Lineage recovery with adb, so its own device tree and the vendor kernel's log were read off it
+(`/sys/firmware/fdt`, decompiled with `dtc`; `dmesg`). The numbers this port needs, as the device states them:
+
+- `acpm_ipc reg = <0x11900000 0x1000>, <0x02039000 0x15000>`, `initdata-base = 0x6f00` -- what this kernel uses.
+- `acpm` node (`samsung,exynos-acpm`): `reg = <0x11820000 0x1000>`, reg-name `timer_apm`, `peritimer-cnt = 0xffff`,
+  `acpm-ipc-channel = <4>`, `fvmap_offset = 0x6000`.
+- `acpm_dvfs`: `acpm-ipc-channel = <5>`. `acpm_tmu`: `<7>`. `clock-controller@0x12100000` (CMU, 0x8000): `<0>`.
+- `mali@11500000`: `g3d_cmu_cal_id = <0xb040004>`, `power-domain = <0x0a>`, `gpu_dvfs_table` 11 levels x 7 words,
+  top `0x101148` (1 053 000 kHz), `gpu_dvfs_bl_config_clock = gpu_dvfs_start_clock = 0x3f7a0` (260 000 kHz),
+  `gpu_max_clock = 0x101148`, `gpu_dvfs_start_clock`, `gpu_temp_throttling` 6 levels.
+- `sm5713-fuelgauge` with its battery table; the vendor log shows the gauge is read over I2C in recovery
+  (`sm5713_fg_get_property: psp = ...`), not over ACPM Speedy.
+
+The vendor kernel's own log says two things that change the plan:
+
+    [0.413852] exynos-acpm 11820000.acpm: acpm probe
+    [0.414313] exynos-acpm-ipc 11900000.acpm_ipc: acpm_ipc probe
+    [0.804097] exynos-acpm: Loading exynos9610_acpm_fvp.fw firmware ... OK
+    [0.804210] [ACPM] plugin(id = 2) attach done!
+    [0.804353] [ACPM] plugin(id = 4) attach done!
+    ... exynos-dm: [cpufreq_cl0] This doesn't need to send policy to ACPM   (the same for cl1, intcam, cam, disp, aud, dvfs_gpu)
+
+So Android attaches the two plugins at 0.8 s, and its DVFS manager does not send policy messages to the ACPM. This
+kernel attached them from the GPU's thread, which starts only after the small image is mounted (past launchd).
+`esp-189` moved the attach into the ACPM driver's own early thread, with the file taken from the RAM disk
+(`acpm_attach=1`, on by default). It runs early now:
+
+    acpm: the PMIC's registers 0x00 and 0x01: 00 10
+    acpm: attach: plugin 2 ("exynos9610_acpm_fvp.fw", 5120 bytes at 0x9000) on channel 4: 60 ...
+    ... channel 0: 60, channel 1: 60, channel 7: 60, channel 5: 6 (a buffer, not a queue)
+    acpm: attach: plugin 2 is 0 now (the firmware writes it)
+
+The attach is still read by nobody, and the early start is therefore not the cause. `esp-190` (built, not yet
+written) adds a dump of the mailbox's registers 0x00..0x3c and clears INTMR0 and INTMR1 (`acpm_unmask=1`): a shard
+whose AP-to-APM interrupt the boot left masked would look exactly like the silence seen on channels 0, 1, 4 and 7
+while channel 2 answers.
+
+`esp-190` (`e5401c250b74197bec30518791ddadfb7d57302730c4b1931efd4749ab6693e9`) booted and answered the mask
+question:
+
+    acpm: mailbox 0x00..0x3c: 00000000 ... (all sixteen words zero)
+    acpm: the masks cleared: INTMR0 0 INTMR1 0
+    acpm: the PMIC's registers 0x00 and 0x01: 00 11
+    acpm: attach: plugin 2 ... on channel 4: 60 ...
+
+The whole mailbox block reads zero, before and after the masks are cleared, while the PMIC's channel answers in the
+same boot. Two readings fit: the registers really are idle (nothing pending) and the PMIC's shard polls; or the block
+is not clocked in this boot and every doorbell written to it goes nowhere, which would leave exactly the channels
+that wait for an interrupt silent. The device tree gives the ACPM its own interrupt (`acpm_ipc interrupts = <0 0x26
+0>`, SPI 38) and no clock property; the gate for it is not in the node. Android's clock driver is
+`samsung,exynos9610-clock`, and its gate list is what would name it.
+
+Next steps that the evidence points at, in order: (1) find and enable the mailbox's clock gate (CMU register for the
+APM/mailbox block), then re-run the attach; (2) send the DVFS get on the channel the device tree names for it,
+channel 5 (`acpm_dvfs`), which is a single-slot buffer channel -- the driver has a buffer path but the GPU driver
+has only ever used channel 0.
+
+## The APM's clock gates (Samsung's own cal-if tables)
+
+The tables are in `drivers/soc/samsung/cal-if/exynos9610/` of
+`Exynos9611Development/android_kernel_samsung_universal9611` (branch AOSP): `cmucal-sfr.c` has the block bases and
+the register offsets, `cmucal-qch.c` the gate list. What this SoC's ACPM needs:
+
+- `SFR_BLOCK(APM, 0x11800000, 0x8000)` -- CMU_APM. The `acpm` node's timer_apm (`0x11820000`) sits inside it.
+- `QCH_CON_APM_CMU_APM_QCH`   APM + `0x302c`  (bit 0 enable, bit 1 clock request)
+- `QCH_CON_INTMEM_QCH`        APM + `0x3038`  (the ACPM's SRAM)
+- `QCH_CON_MAILBOX_AP2CP_QCH` APM + `0x3058`  (the AP-to-APM mailbox)
+- `QCH_CON_MAILBOX_APM2AP_QCH` APM + `0x306c` (the answers' way back)
+- `SFR_BLOCK(G3D, 0x11430000, 0x8000)` -- CMU_G3D, which this port already uses (PLL_CON0 at +0x120).
+
+Samsung's clock driver opens these because its device tree gives every block a `samsung,cmu-...` node; this kernel
+has no clock driver, so nothing ever opened them. A mailbox block that is not clocked reads all zero and a doorbell
+written to it goes nowhere -- which is exactly the `acpm: mailbox 0x00..0x3c: 00000000 ...` line of esp-190, and it
+explains why only the PMIC's shard answered: that one polls the SRAM and needs no doorbell.
+
+`esp-191` (built) writes those four gate registers at ACPM setup (`acpm_gates=1`, on by default) and prints each
+register before and after, then prints `INTGR0`, `INTSR0` and `INTSR1` right after every attach doorbell.
+
+## esp-191..194: the mailbox is clocked, the doorbell latches, the APM does not dispatch
+
+- esp-191: the four QCH gates read `0x3f0002`, so they were already open; writing them changed nothing but proved it.
+  From that boot the mailbox block answers at all (before, `0x00..0x3c` read all zero).
+- esp-192: `rang 0x100000` -> `INTGR0 0x100000`, `INTSR0/INTMSR0 0x100000`, `INTMR0 0`. The bit is pending and not
+  masked, and it never clears. The mask-sense theory is dead.
+- esp-193: ringing the plain bit (`1 << channel`) reads back 0 at once, so `INTGR0` is a generate register that
+  self-clears; "the bit was taken" from that test means nothing. The vendor source settles the position:
+  `apm_interrupt_gen()` in `drivers/soc/samsung/acpm/acpm_ipc.c` writes `(1 << id) << 16`, which is what this port
+  already did.
+- esp-194: the APM's peritimer is already running (TCON `0x10051`, TCNTO `0xffff`, TCNTB `0xad8c`); the vendor's
+  `peritimer-cnt` write zeroes TCNTB and drops the start bit, so the timer is left alone from now on. `0x11901000`
+  (a second mailbox block) is empty, all zeros.
+- The vendor's register map (`acpm_ipc.h`) and channel layout (`framework.h channel_info`, 0x48 bytes) match this
+  port's constants exactly, including `rx_*` = AP-to-APM and `tx_*` = the answers, and `mbox_addr` at 0x40.
+- Conclusion so far: the AP queues a correct attach command on channel 4, rings the correct bit, and the APM leaves
+  the interrupt pending forever. That is the APM's NVIC not taking the interrupt, which no AP-side write in this
+  block changes; the one shard that answers is the PMIC's, which polls shared memory and needs no doorbell.
+
+## esp-195: the GPU answers, and a job runs from a program
+
+ESP `603bc1a9ad2afc305ee5b2adfefccdbec3904d0c9dc337c7b4a99d4e542a1724`, kernel `2.1.13-scion-darwin22.5-exynos9611-g43f0fed5-dirty`,
+command line `a51gpu=8 a51gpu_keep=1 a51gpu_gates=1 a51wifi=8 a51wifi_trace=1 …`. Written from Lineage recovery (read-back SHA matched), booted
+healthy: `Darwin 22.5.0 iPad7,5`, `init: process 1, started as /sbin/launchd`, `=== 38 checks, 0 failed ===`, SpringBoard.
+
+Why the GPU never answered before: its three QCH gates in the CORE block were shut. With `a51gpu_gates=1` the driver reads and opens them
+before the first GPU register read:
+
+```
+a51gpu: the G3D's gates as found: CMU_G3D +0x2028 200000, +0x2030 200000, +0x2040 200000; CORE mapped, +0x3130 3f0002, +0x317c 3f0002, +0x31bc 3f0002
+a51gpu: the G3D's gates now:      CMU_G3D +0x2028 200000, +0x2030 200000, +0x2040 200000; CORE +0x3130 3f0003, +0x317c 3f0003, +0x31bc 3f0003
+```
+
+`CORE` is `0x120f0000` (Samsung's `cmucal-sfr.c`: `SFR_BLOCK(CORE, 0x120f0000, 0x8000)`); the QCH gate names are `QCH_CON_LHM_AXI_D_G3D_QCH`
+(0x3130), `QCH_CON_LHS_AXI_P_G3D_QCH` (0x317c) and `QCH_CON_PPCFW_G3D_QCH` (0x31bc), and bit 0 is the gate, the same bit the APM's QCH gates
+use. The three `CLK_CON_GAT_GOUT_BLK_G3D_*` gates at `CMU_G3D` +0x2028/0x2030/0x2040 already read `0x200000` and did not change. The clock
+tree was never the problem: `PLL_G3D con0 a0a00412` is 260 MHz with the G3D on it, and the domain read `G3D_STATUS 3000f` (on).
+
+With the gates open the whole sequence ran:
+
+```
+a51gpu: GPU_ID 62210010: product 6221 (a Mali-G72), version r0p1
+a51gpu: L2_FEATURES 7120206, TILER_FEATURES 809, MEM_FEATURES 1, MMU_FEATURES 2830
+a51gpu: AS_PRESENT ff, JS_PRESENT 7, GPU_STATUS 0, GPU_IRQ_RAWSTAT 100
+a51gpu: reset done (GPU_IRQ_RAWSTAT was 100), GPU_STATUS 0, GPU_ID 62210010
+a51gpu: ready: L2 1, shader cores 7, tiler 1 (GPU_IRQ_RAWSTAT 600)
+a51gpu: address space 0 set (AS_STATUS 0, MMU_INT_RAWSTAT 0)
+a51gpu: job header: exception status 1, first incomplete task 0; result c0ffee11 (wanted c0ffee11)
+a51gpu: the GPU ran a job: it wrote c0ffee11 through its own MMU
+a51gpu: THE GPU STAYS ON for programs: address space 0 at 885034007, interrupts 97/98/99
+a51gpu: interrupt 98 (JOB) arrives
+a51gpu: interrupt 99 (MMU) arrives
+```
+
+And a program used it: `/redwood/bin/mali_test` opened HakiosMali, read `GPU_PROD_ID 0x6221`, `SHADER_PRESENT 0x7`, `MMU_FEATURES 0x2830`,
+mapped a 16 KB buffer at `0x2000000` in the GPU's space, submitted job `33554432`, and the GPU wrote `0xc0ffee01` into it.
+
+Two build facts found on the way, both needed for a full build to link:
+
+- `hakios.exynos_abox.c` (the merged `fork/ios27-audio-bt` version) names the 9810's audio block unconditionally, and this SoC's header has
+  none of `EXYNOS_CMU_AUD_PA`, `EXYNOS_ABOX_SFR_PA`, `EXYNOS_ABOX_PMU_AUD_*` or `EXYNOS_ABOX_ABOX_DTZPC_ARG`: a full build stops there. ABOX is
+  now off in the device fragment until the audio step puts the tablet's own numbers (abox@0x14A50000, CMU_AUD 0x14810000,
+  sysmmu@0x14920000, abox_gic@0x14AF0000) in the header.
+- `CONFIG_HAKIOS_MALI` and `CONFIG_HAKIOS_A51GPU` cannot be built together: `hakios.mali.c/.cpp` and `hakios.a51gpu.c/hakios.a51mali.cpp`
+  define the same `hakios_mali_*` entry points and the same `HakiosMali` IOKit class (55 duplicate symbols). The A51's pair is the one this
+  SoC uses. The 9611's G3D numbers the S9+ driver needs are in the SoC header for later (`EXYNOS_GPU_PLL_CON0 0x120`,
+  `EXYNOS_GPU_PLL_CON2 0x108`, `EXYNOS_GPU_PMU_G3D_CONFIGURATION 0x4060`, `EXYNOS_GPU_PMU_G3D_STATUS 0x4064`, `EXYNOS_CMU_G3D_PA`).
+
+Next for the GPU: move `PLL_G3D` up from S-Boot's 260 MHz to 455 or 572 MHz by writing `CMU_G3D` +0x120 (M/P/S) and +0x108 itself, since
+ACPM's DVFS channel never answers, then draw through Mesa's Panfrost (`tools/mesa/hakios-drm`).
+
+## esp-196: PLL_G3D moved to 572 MHz by hand, and the GPU still runs
+
+ESP `36139de7847df81503714a60d309b3c0e8988862285fd7fcd6f65809ee7b5c52`, command line `a51gpu=8 a51gpu_keep=1
+a51gpu_gates=1 a51gpu_pll=572 …`. Written from recovery (read-back SHA matched), booted healthy: `Darwin 22.5.0 iPad7,5`,
+`init: process 1, started as /sbin/launchd`, `=== 38 checks, 0 failed ===`.
+
+ACPM's DVFS channel never answers, so the PLL is written directly (`a51gpu_pll=MHz`). PLL_G3D is `CMU_G3D` +0x120 and its
+mux is `CMU_G3D` +0x100 bit 4, both from Samsung's `cmucal-sfr.c` for this SoC. The boot value `0xa0a00412` is M 160,
+P 4, S 2 = 26 x 160 / 4 / 2 = 260 MHz, which is what the S9+ port's packing gives too.
+
+```
+a51gpu: PLL_G3D to 572 MHz (M 176, P 4, S 1, VCO 1144 MHz): con0 a0a00412, +0x108 0, +0x100 0 before; LOCKTIME = 600
+a51gpu: PLL_G3D now a0b00411 (M 176, P 4, S 1), +0x100 now 10: the G3D on the PLL
+a51gpu: GPU_ID 62210010: product 6221 (a Mali-G72), version r0p1
+a51gpu: reset done (GPU_IRQ_RAWSTAT was 100), GPU_STATUS 0, GPU_ID 62210010
+a51gpu: the GPU ran a job: it wrote c0ffee11 through its own MMU
+```
+
+So the G3D now has 572 MHz of clock (Samsung's own limit for this SoC), the G3D switch mux selects the PLL, and the
+write-value job still passes with no fault. Nothing yet measures the GPU at 572 against 260: the compositor does not use
+the GPU, so the only GPU work in a boot is the driver's own self-test.
+
+## Sound: what the tablet's own numbers are (not yet playing)
+
+The merged ABOX driver is the S9's. This tablet's audio facts are now in the SoC header, from its own device tree and
+from Samsung's `cal-if/exynos9610/pmucal_local_exynos9610.h` (`dispaud_on`, `dispaud_save`):
+
+- abox@14A50000: `sfr` 0x14A50000, `sysreg` 0x14810000, `sram` 0x14B00000 (0x35000); `abox_gic` 0x14AF1000 (gicd) and
+  0x14AF2000 (gicc); `sysmmu@14920000`; `pinctrl_2@14A60000` (gpb0..gpb2).
+- pd-dispaud@11864000, cal_id 0xb1380006, `need_smc = <0x14810204>`; PMU DISPAUD configuration 0x4000 (0xf on), status
+  0x4004.
+- The audio clock block is DISPAUD at 0x14980000 (`SFR_BLOCK(DISPAUD, 0x14980000, 0x8000)`): PLL_AUD `PLL_CON0` 0x0160
+  (bit 4 the mux, bit 29 stable, bit 31 enable), `PLL_CON1` 0x0164, `PLL_CON2` 0x0168, `PLL_CON3` 0x016C, `PLL_CON4`
+  0x0170, `PLL_LOCKTIME` 0x0000; `DIV_CLK_AUD_AUDIF` 0x1800, `DIV_CLK_AUD_BUS` 0x1808, `DIV_CLK_AUD_CPU` 0x180C,
+  `DIV_CLK_AUD_UAIF0` 0x1824, UAIF1 0x1828, UAIF2 0x182C, `DIV_DISPAUD_BUSP` 0x1830, `MUX_CLK_DISPAUD_BUSD` 0x1004,
+  `PLL_CON0_MUX_CLKCMU_DISPAUD_AUD_USER` 0x0100 (PLL_CON2 0x0108); the UAIF clock gates 0x2000/0x2004/0x2008 and their
+  reset gates 0x2010/0x2014/0x2018; the ABOX clocks 0x2020, 0x2024, 0x2028, 0x202C, 0x2034, 0x2038; the SMMU's 0x20B0;
+  the DISPAUD QCH gates 0x3014 (ACLK), 0x3018 (BCLK0), 0x301C (BCLK1), 0x3020 (BCLK2), 0x3040 (GPIO); and in CORE
+  `QCH_CON_LHS_AXI_P_DISPAUD_QCH` 0x3170.
+- `UEFI`'s power sequence also names 0x7000/0x7004 as the QCH debug read of ABOX.
+
+What still stops it: the merged driver reads and writes the S9's PMU-only `ABOX_CPU_*` and pad-retention registers, which
+this SoC's PMU does not have, and its RT5665 driver only reads the codec's ID. ABOX therefore stays out of the kernel
+until that port, and no sound plays.
+
+## esp-197..199: ABOX answers; its clock step still stops the boot
+
+- esp-197 (`448bf698…`, `abox=2`): the audio block answers at the tablet's addresses. `PMU AUD_STATUS = 0x3000f` (domain
+  already on), SMC `0x82000410 (1, 0x14810204)` returned 0, `ABOX IP_INDEX` at `0x14a50000` = `0x41424f58` ("ABOX"),
+  `VERSION 0x1110000`, `REMAP_ADDR 0x14b00000`. Boot healthy, 38 checks 0 failed. Steps 1 and 2 write nothing.
+- esp-198 (`22178a5a…`, `abox=3`): did not reach iOS; the tablet came back to Lineage recovery and the loader had no log to
+  hand over. Two mistakes found on reading the code back: `HAKIOS_SOC_HAS_ABOX_CMU_DISPAUD` was never set, so the driver
+  ran the S9's clock branch with this SoC's offsets, and nothing opened the two TOP gates and the CORE QCH that clock the
+  DISPAUD block, so the first register read there would hang the CPU (the same fault the G3D had before esp-195).
+- esp-199 (`9f01767c…`, written from recovery, `abox=3`): sets `HAKIOS_SOC_HAS_ABOX_CMU_DISPAUD 1` and opens
+  `CMU_TOP 0x12100000` +0x2038 (DISPAUD_AUD) and +0x203C (DISPAUD_CPU), and `CMU_CORE 0x120f0000` +0x3170
+  (QCH_CON_LHS_AXI_P_DISPAUD_QCH), printing each before and after. **Not tested**: after its boot the loader stopped
+  answering `fastboot oem log` (the command times out), so no log was read and the tablet needs a power cycle.
+
+### esp-199: tested, and the audio clock block faults
+
+esp-199 booted `abox=3` as far as step 3's gates and then faulted. The last lines before the panic:
+
+```
+abox: 3: the gates in front of DISPAUD: TOP +0x2038 0x200000, +0x203c 0x200000; CORE +0x3170 0x3f0002
+abox: 3: CMU_TOP GATE DISPAUD_AUD (0x12102038): 0x200000 -> wrote 0x200001, reads 0x200000 (NOT what was written)
+abox: 3: CMU_TOP GATE DISPAUD_CPU (0x1210203c): 0x200000 -> wrote 0x200001, reads 0x200000 (NOT what was written)
+abox: 3: CMU_CORE QCH DISPAUD (0x120f3170): 0x3f0002 -> wrote 0x3f0003, reads 0x3f0003
+abox: 3: now TOP +0x2038 0x200000, +0x203c 0x200000; CORE +0x3170 0x3f0003
+cpu_signal failed in DebuggerXCallEnter
+```
+
+The CORE QCH took its bit 0 and reported the write; the two TOP gates did not, and the next access (the first read of the DISPAUD
+block at 0x14980000, by `cmu_ratio`) faulted. Samsung's own field list for that register (`cmucal-sfr_exynos9610.h`) names three
+fields, not one enable bit: `..._DISPAUD_AUD_CG_VAL`, `..._DISPAUD_AUD_MANUAL` and `..._DISPAUD_AUD_ENABLE_AUTOMATIC_CLKGATING`.
+So the gate is a Samsung clk-gate with a manual/gating-value pair, and bit 0 is not its enable. The next step is to take those
+three fields' bit positions and write MANUAL + CG_VAL, as the vendor driver does, before the block is read.
+
+esp-200 = esp-196 again (`36139de7…`, no `abox=`): written from recovery and booted to confirm the tablet is left healthy --
+`Darwin 22.5.0 iPad7,5`, `=== 38 checks, 0 failed ===`, `PLL_G3D now a0b00411` (572 MHz).
+
+### esp-201: a read-only look at the audio clock block (built, not written)
+
+`abox=3 abox_ro=1` reads `PLL_AUD` (LOCKTIME, CON0..CON4), its mux, `DIV_AUDIF`, `DIV_BUS`, `DIV_UAIF1`, `DIV_UAIF2` and the
+DISPAUD QCH and UAIF2 gates, prints them, and returns before the first write. It answers one question: does the block at
+0x14980000 answer reads at all, or did esp-199 fault on the read rather than on the write. ESP `426932eb4398bd1f75966b14ce8e9e7ea71851ea2c2931a558660b0626587f57`.
+Not written: the tablet was running esp-200 and `fastboot oem reboot` puts it back in the loader, not in Lineage recovery.
+
+### esp-203: the audio clock block answers, and PLL_AUD is already running
+
+`abox=3 abox_ro=1` reads only. ESP `45b6a73c7b8568c8346b3677faf0991cf1e450cb9e81ea8a1771932a5dcdcd20`, booted healthy
+(`=== 38 checks, 0 failed ===`):
+
+```
+abox: 3: abox_ro: SYSREG_AUD +0x0 0, +0x4 0x3ee, +0x8 0
+abox: 3: abox_ro: about to read the audio clock block at 0x14980000
+abox: 3: abox_ro: DISPAUD +0x0 0x79e, PLL_CON0 (+0x160) 0xa02d0110
+```
+
+So the block at 0x14980000 **is** reachable for reads, and esp-199's panic was not a read fault: it was on the first write
+inside `cmu_ratio()` (or on the gate write before it). esps 199 and 202 both stopped there, so the write is the suspect.
+
+`PLL_CON0 0xa02d0110` is the S9+/Samsung packing the port uses: enable bit 31 set, stable bit 29 set, M = 0x02d = 45,
+P = 0x01 = 1, S = 0. 26 MHz x 45 = 1170 MHz, and with the K of `PLL_CON3` that is the 48 kHz family's 1179.648 MHz. The
+bootloader left `PLL_AUD` running.
+
+### esp-204 and esp-205: the boot says which read faults, but no USB
+
+esp-204 was booted without `abox_w` in its command line (its own command line is what the loader prints, and it has no
+`abox_w=1`), so it could not have run the write test it was meant to run: nothing is concluded from it.
+
+esp-205 (`0b5dbb97…`) carried `abox=3 abox_ro=1 abox_w=1 abox_stop=1` and `usb_log=1`, and showed no USB at all for
+200 s (`fastboot devices` empty, no 18d1/04e8 device every 10 s). Its log was read back later, without USB, out of
+userdata at 63 MiB (`tools/read-raw-log.sh`; magic `HAKIOSLG`, the loader's raw copy), 195,946 bytes:
+
+```
+[   40.824124]: abox: 3: abox_ro: PLL_CON1 0xf300, CON2 0x30000003, CON3 0x5eff, CON4 0x8000000f; MUX_AUD 0x10 (CON2 of the mux 0)
+[   40.824169]: cpu_signal failed in DebuggerXCallEnter
+panic(cpu 4 caller 0xfffffff007467aa8): Unhandled implementation specific error
+ESR_EL1 0x00000000bf000002 FAR_EL1 0x00000001db09501a
+```
+
+The kernel booted to userspace (launchd, bluetoothd, configd all logged) and died 40.8 s in, inside step 3, one line after
+the PLL and mux reads: the next statement was the six-way divider read (`DIV_AUDIF`, `DIV_BUS`, `DIV_UAIF0`, `DIV_UAIF1`,
+`DIV_UAIF2`, `DIV_BUSP`), and `lr 0xfffffff007503138` is `_step_clocks+0x168`. So esp-199's `ESR 0xbf000002` is one of
+those divider reads, not a write: the `abox_w=1` write test sat behind them and never ran.
+
+### esp-206: the audio clock block takes writes
+
+esp-206 (`2bc32c9e…`, `abox=3 abox_ro=1 abox_w=1 abox_stop=1`) put the write test before the divider reads and handed the
+log back. Read from userdata at 63 MiB (172,529 bytes) in recovery:
+
+```
+[   40.822065]: abox: 3: abox_w=1: about to write PLL_LOCKTIME back with the value it reads (0x79e)
+[   40.822074]: abox: 3: abox_w=1: the write was taken; it reads 0x79e
+[   40.822085]: abox: 3: abox_stop=1: dump complete; hand the log back to the loader now
+```
+
+So a write to the audio clock block (0x14980000 + 0x10) holds its value, and reads answer: the block is **not** write
+protected, and esp-199's and esp-205's faults were not writes. The step's readings:
+
+```
+SYSREG_AUD +0x0 0, +0x4 0x3ee, +0x8 0
+DISPAUD +0x0 0x79e; PLL_CON0 (+0x160) 0xa02d0110 (EN, LOCK, M 45 P 1 S 0)
+PLL_CON1 0xf300, CON2 0x30000003, CON3 0x5eff, CON4 0x8000000f
+MUX_AUD 0x10; MUX_UAIF1 0, MUX_UAIF2 0
+QCH ACLK/BCLK0/BCLK1/BCLK2/GPIO all 0x3f0002; gates ACLK, BCLK_UAIF2, UAIF2, SMMU all 0x200000
+ABOX SYSPOWER 0, QCHANNEL_DISABLE 0; UAIF2 CTRL0 0x1000010, CTRL1 0
+```
+
+`PLL_AUD` was already running and locked, so the clock the path needs is there before step 3 asks for it.
+
+### esp-207: step 3's writes and the tone (booted, log not read yet)
+
+esp-207 (`bc0ae505…`) drops `abox_ro`/`abox_w`/`abox_stop` and runs `abox=7 abox_secs=3`: the real step 3 (the divider
+writes, `PLL_AUD`, the three Q-channels), then pins, UAIF1, the route, and 3 s of the 1 kHz tone through the amplifiers.
+`loader_return_after=70` so the log comes back even if the run does not end by itself, and `cmu_ratio()` now says its
+divider's name before the first access, so a fault there names the divider.
+
+Written from recovery (readback SHA-256 equal to the file) and booted. No USB device appeared in 300 s; the log was read
+out of userdata at 63 MiB in recovery (196,310 bytes). It ends on the first divider:
+
+```
+abox: 3: the gates in front of DISPAUD: TOP +0x2038 0x200000, +0x203c 0x200000; CORE +0x3170 0x3f0002
+abox: 3: CMU_TOP GATE DISPAUD_AUD (CG_VAL + MANUAL) (0x12102038): 0x200000 -> wrote 0x200003, reads 0x200000 (NOT what was written)
+abox: 3: CMU_TOP GATE DISPAUD_CPU (CG_VAL + MANUAL) (0x1210203c): 0x200000 -> wrote 0x200003, reads 0x200000 (NOT what was written)
+abox: 3: CMU_CORE QCH DISPAUD (0x120f3170): 0x3f0002 -> wrote 0x3f0003, reads 0x3f0003
+abox: 3: about to set DIV_CLK_AUD_BUS at CMU_AUD +0x1804 (mask 0x7, value 0x1)
+panic(cpu 5 ...): Unhandled implementation specific error
+ESR_EL1 0x00000000bf000002 FAR_EL1 0x000000023b80401a ELR_EL1 0xfffffff007504808
+```
+
+`0xfffffff007504808` is `_cmu_ratio+0x68`: the fault is the read of `CMU_AUD +0x1804` itself, before anything is written.
+Two faults in the table:
+
+- **`DIV_CLK_AUD_BUS` is at 0x1808, not 0x1804.** 0x1804 is not a register of this SoC's DISPAUD block, and this SoC aborts
+  on a hole instead of reading 0. Samsung's own table (`cmucal-sfr.c`, exynos9610): `CLK_CON_DIV_DIV_CLK_AUD_BUS 0x1808`
+  `[2:0]`, `_AUDIF 0x1800 [8:0]`, `_UAIF0 0x1824`, `_UAIF1 0x1828`, `_UAIF2 0x182C`, `CLK_CON_DIV_DISPAUD_BUSP 0x1830`,
+  `MUX_CLK_AUD_UAIF0/1/2 0x1010/0x1014/0x1018`, the UAIF gates 0x2000/0x2004/0x2008 and 0x2010/0x2014/0x2018, `ACLK`
+  0x2020, `SMMU_ABOX` 0x20B0, the QCHs 0x3014/0x3018/0x301C/0x3040 and `QCH_CON_SMMU_ABOX_QCH 0x3060`, PLL_AUD 0x0160 /
+  CON3 0x016C / LOCKTIME 0x0000. Every other offset the driver uses is the table's: only `DIV_CLK_AUD_BUS` was wrong.
+- **The TOP gate's fields are bit 21 (`CG_VAL`) and bit 20 (`MANUAL`)**, not bits 0 and 1: that is why both reads came back
+  unchanged. The two gates already read `CG_VAL` 1 (the DISPAUD audio clock is on), so the fault was the address, not the
+  clock.
+
+### esp-208: the fixed divider address (booted, log not read yet)
+
+esp-208 (`51e30f5c…`) is esp-207 with `DIV_CLK_AUD_BUS` at 0x1808 and the two TOP gates written as bits 21 and 20; its
+command line is esp-207's (`abox=7 abox_secs=3`, `loader_return_after=70`). Written from recovery (readback SHA-256 equal) and booted; the loader came back over USB about 150 s after the reboot, so
+the run ended by itself and the raw log was written. Read out of userdata at 63 MiB in recovery (1,048,560 bytes: the raw
+copy is cut at 1 MiB, so the end of the run is not in it).
+
+**The whole speaker path ran.** Steps 3-7 all took their writes:
+
+```
+abox: 3: CMU_TOP GATE DISPAUD_AUD (0x12102038): 0x200000 -> wrote 0x300000, reads 0x300000
+abox: 3: CMU_AUD DIV_CLK_AUD_BUS (0x14981808): 0x5 -> wrote 0x1, reads 0x1
+abox: 3: CMU_AUD DIV_CLK_AUD_AUDIF (0x14981800): 0x17 -> wrote 0xf, reads 0x1000f
+abox: 3: CMU_AUD DIV_CLK_AUD_UAIF1 (0x14981828): 0x1 -> wrote 0x2f, reads 0x1002f
+abox: 3: PLL_AUD 1179648040 Hz; so ACLK 589824020, AUDIF 73728002, UAIF1's BCLK 1536000
+abox: 4: GPIO_AUD gpb1 CON: 0 -> wrote 0x2222, reads 0x2222
+abox: 5: gpb1-0..3 with the UAIF on: 2707, 167, 0, 0 changes in 4000 reads over 1741 us
+abox: 6: ABOX ROUTE_CTRL0 (UAIF1 SPK): 0 -> wrote 0x20, reads 0x20
+abox: 7: RDMA0 stopped after 1 us; 192161 bytes a second read (192000 is 48 kHz 16-bit stereo)
+abox: 7: the guard: peaks in 3277, out 3660 (of 32768); least gain 0.0 dB; peaks limited in 0 frames
+abox: 7: no amplifiers' driver registered (hakios_abox_set_amp): UAIF1 runs and nothing is heard
+```
+
+So the clock tree, the pins (BCLK toggling at the pins), the route, RDMA0 (exactly 192,000 bytes a second: 48 kHz, 16-bit
+stereo) and the 3 s tone all work; the tone reached UAIF1's pins and **nothing drove a speaker**, because on this tablet the
+speakers are not on UAIF1 at all.
+
+### esp-209: the speaker path this tablet has (UAIF2 and the TAS2562s)
+
+The tablet's own sound device tree says it: `"SPEAKER", "ABOX UAIF2 Playback"`, with `tas2562@4c` on `hsi2c_3` as that
+link's codec (`ti,left-channel` 0x4c, `ti,right-channel` 0x4d, reset `gpg2-2`, pins `gpm2-0` SCL and `gpm3-0` SDA). So:
+
+- `drivers/audio/abox/hakios.exynos_abox.c`: new `abox_uaif=2` moves every UAIF register, the Q-channel
+  (`QCHANNEL_DISABLE` bit 4, `QCH_CON_ABOX_QCH_S_BCLK2` 0x3020), the divider and mux (0x182C, 0x1018), the pins (gpb2-0..3
+  at GPIO_AUD +0x40) and `ROUTE_CTRL0`'s field ([11:8]) to UAIF2.
+- `drivers/audio/codec/hakios.tas2562.c` (new, `tas2562=N`): a bit-banged I2C master on the pins the device tree gives
+  hsi2c_3, the reset on gpg2-2, and Samsung's own register values for 48 kHz, 16 bits, I2S, two channels (MISC 0xcf, TDM4
+  0x13, clock 0x0c, TDM2/TDM5/TDM6 per side, TDM0 0x08, TDM1 0x02, power 0x02). It hands itself to ABOX as the
+  amplifiers' driver, so UAIF2's start turns both on and its stop off.
+
+esp-209 (`8fc43c63…`) carries `abox=7 abox_secs=6 abox_gain=96 abox_uaif=2 tas2562=2`: a 6 s tone at +12 dB (the guard's
+most, peaks 3277 x 4), so that it is heard across the room. Written from recovery (readback SHA-256 equal) and booted; the
+loader came back over USB, so the log is in the raw slot again, to be read in recovery.
+
+### esp-210: the pin order tried both ways (and a false answer)
+
+esp-209's log shows the amplifier was never reached: `tas2562: gpm2-0 SCL LOW, gpm3-0 SDA high; 0x4c does not answer on
+hsi2c_3`. So esp-210 (`fcdb13ee…`) tried both pin orders on every boot, cleared the bus with nine clocks before each try,
+and printed the level of both lines. Its log: with gpm3-0 as the clock, 0x4c "answered", every register read back 0x00, and
+gpm2-0 read LOW whatever its role. That answer was not the amplifier.
+
+### esp-211: the pin banks were mapped one bank too far
+
+The cause was in the driver, not the chip. `ml_io_map(PINCTRL_1_PA + GPM2_OFF, 0x40)` mapped from gpm2's base while every
+access kept the controller's offsets (0x040 for gpm2, 0x060 for gpm3), so each access landed on the bank after it: gpm4 and
+beyond. gpm2-0 and gpm3-0 were never touched, and an untouched gpm4-0 reads low, which is where esp-210's "answer" came
+from. esp-211 (`1eafecc4…`) maps the controller from 0x11C20000 for 0x100 bytes and keeps 0x040/0x060.
+
+### esp-212 and esp-213: not a hang, and the amplifiers answer
+
+esp-211 and esp-212 wrote no kernel log, and that was read as a hang. It was not one. This board has no log partition, so
+after a run the loader **echoes the whole kernel log to the screen a character at a time** (log.c, `write_logs_echo`: the
+echo path is taken when there is no `logdump` block device). The log is saved first — the raw slot before the echo — so
+nothing is lost, but the echo of a megabyte takes tens of minutes and looks like a machine printing code forever. The
+owner's report of esp-213 fixed that: **it reached SpringBoard**, then the endless lines started.
+
+So the boot was never broken. esp-213 (`95471688…`) is esp-211 with the probe cut back to one pin order (gpm2-0 SCL,
+gpm3-0 SDA, the order the device tree lists them in), no bus clear and no two-order loop, and the corrected mapping kept.
+Its log, from the raw slot, read in recovery:
+
+```
+tas2562: reset gpg2-2 driven high, and it reads high
+tas2562: gpm2-0 SCL high, gpm3-0 SDA high
+tas2562: 0x4c answers with gpm2-0 SCL, gpm3-0 SDA; power control reads 0x0e
+tas2562: 0x4c: power control (shutdown while it is set up) (0x02) = 0x02, reads 0x02
+... every register of book 0 page 0 reads back what was written (misc 0xcf, TDM4 0x13, clock 0x0c,
+    TDM2 0x90 left / 0xa0 right, TDM5 0x41/0x43, TDM6 0x40/0x42, TDM0 0x08, TDM1 0x02) for 0x4c and 0x4d ...
+tas2562: the set-up did not hold on both amplifiers: not handed to ABOX
+```
+
+So both amplifiers answer on this port, gpm2-0 and gpm3-0 are the bus (gpm2-0 the clock), the reset on gpg2-2 works, and
+Samsung's register values hold. The one thing that failed was this driver's own check: the software reset (reg 0x01, bit 0)
+**clears itself**, so a chip that took it reads back 0x00, and `write_reg()` counted that as a failure. The set-up was
+thrown away over a register that had done exactly what it was told. Meanwhile ABOX ran the whole speaker path:
+`abox: 6: ABOX ROUTE_CTRL0 (UAIF1 SPK) … wrote 0x200, reads 0x200` (the UAIF2 field), RDMA0 at 192 KB/s for 6 s, guard
+peaks in 3277 out 14570 — into two amplifiers that were still shut down.
+
+### esp-214: the speakers play
+
+esp-214 (`af548ee2…`) is esp-213 with one change: the software reset is written with `i2c_write()` and no read-back check
+(the bit clears itself), so it can no longer fail the set-up. Its log:
+
+```
+tas2562: 0x4c: software reset written (the bit clears itself)
+... all 13 register writes read back what was written, for 0x4c and 0x4d ...
+tas2562: both set up for 48 kHz, 2 x 16 bits, I2S, shut down; handed to ABOX's UAIF2
+tas2562: start: both amplifiers out of shutdown (power control 0x00)
+tas2562: status playing: power control 0x4c active (0x00), 0x4d active (0x00)
+tas2562: stop: both amplifiers shut down (power control 0x02)
+```
+
+**The owner heard the 6 s tone.** That is the proof, and it is the only kind that counts for a speaker: the log shows the
+amplifiers taken out of shutdown and back, and the ear shows sound. What the log adds to it: 12 dB of gain
+(`abox_gain=96`), a 6 s tone, the guard peaking at 3277 in and 14570 out of 32768, and nothing limited.
+
+The speaker path is therefore: ABOX UAIF2 (`abox_uaif=2`) → its CMU_AUD dividers and PLL_AUD (esp-208) → `ROUTE_CTRL0`
+field [11:8] = 0x2 → gpb2-0..3 pinmux → the two TAS2562s on hsi2c_3 (0x4c left, 0x4d right), reset on gpg2-2, 48 kHz /
+16-bit / I2S, book 0 page 0 only. It still stops at the end of the run: the tone is ABOX's own, played during kernel init,
+not yet what iOS writes. That is the next step for audio (iOS's audio driver has to come through this hook), not a repair.
+

@@ -201,6 +201,21 @@ static const char *const step_names[STEPS + 1] = {
 };
 
 static uint32_t steps, secs = 3, route_sifs1 = 1, bclk_on, gain, dvfs_khz;
+/*
+ * Which UAIF plays: 1 (the S9's amplifiers, the default) or 2. The Tab S6 Lite's speakers hang off UAIF2 -- its own
+ * device tree routes "SPEAKER" from "ABOX UAIF2 Playback" and puts a TAS2562 on it -- where the S9's MAX98512s are on
+ * UAIF1. abox_uaif=2 moves the UAIF registers, the pins (gpb2 instead of gpb1) and ROUTE_CTRL0's field to UAIF2.
+ */
+static uint32_t uif = 1;
+
+static uint32_t uaif_ctrl0(void) { return ABOX_UAIF_CTRL0(uif); }
+static uint32_t uaif_ctrl1_off(void) { return ABOX_UAIF_CTRL1(uif); }
+static uint32_t uaif_status(void) { return ABOX_UAIF_STATUS(uif); }
+static uint32_t uaif_route_shift(void) { return 4 * uif; }        /* ROUTE_CTRL0: UAIFn at [4n+3:4n] */
+static uint32_t uaif_qch(void) { return 1u << (2 + uif); }         /* QCHANNEL_DISABLE: BCLK_UAIF0..3 are bits 2..5 */
+static uint32_t gpio_gpb(void) { return uif == 2 ? 0x40 : 0x20; }  /* GPIO_AUD: gpb2, else gpb1 (0x20 a bank) */
+static const char *uaif_name(void) { return uif == 2 ? "UAIF2" : "UAIF1"; }
+static const char *pin_name(void) { return uif == 2 ? "gpb2" : "gpb1"; }
 static uint32_t sbank_bytes = 512, burst = 8;   /* Samsung's S10 values (see the header); set when the field reads 0 */
 static bool sbank_given, burst_given;           /* given on the command line: set whatever the field reads */
 static uint32_t rdma_ctrl0 = UINT32_MAX, rdma_ctrl1 = UINT32_MAX, vol = UINT32_MAX;
@@ -227,6 +242,8 @@ static struct block sysreg = { "SYSREG_AUD", ABOX_SYSREG_PA, 0x1000, 0 };
 static struct block abox = { "ABOX", ABOX_SFR_PA, 0x3000, 0 };   /* through the WDMAs (0x2000) */
 static struct block gpio = { "GPIO_AUD", ABOX_GPIO_PA, 0x1000, 0 };
 static struct block mmu = { "SYSMMU_ABOX", ABOX_SYSMMU_PA, 0x1000, 0 };
+static struct block top = { "CMU_TOP", 0x12100000, 0x8000, 0 };      /* the two gates that clock DISPAUD, and its QCH */
+static struct block core = { "CMU_CORE", 0x120f0000, 0x8000, 0 };
 
 static inline uint32_t
 rd(struct block *b, uint32_t off)
@@ -320,7 +337,7 @@ wait_bits(struct block *b, uint32_t off, uint32_t mask, uint32_t want, uint64_t 
 static bool
 map_blocks(void)
 {
-	struct block *all[] = { &pmu, &cmu, &sysreg, &abox, &gpio, &mmu };
+	struct block *all[] = { &pmu, &cmu, &sysreg, &abox, &gpio, &mmu, &top, &core };
 
 	for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
 		if (all[i]->va != 0) {
@@ -435,15 +452,14 @@ step_look(void)
 	uint32_t status, khz = 0;
 	int error;
 
-	say("abox: 1: reading the PMU's AUD domain, its pads, ABOX's CPU (nothing of the AUD block itself)\n");
+	say("abox: 1: reading the PMU's AUD domain (nothing of the AUD block itself)\n");
 	(void)peek(&pmu, "AUD_CONFIGURATION", PMU_AUD_CONFIGURATION);
 	status = peek(&pmu, "AUD_STATUS", PMU_AUD_STATUS);
-	(void)peek(&pmu, "GPIO_MODE_ABOX_SYS_PWR_REG", PMU_GPIO_MODE_ABOX);
-	(void)peek(&pmu, "PAD_RETENTION_ABOX_OPTION", PMU_PAD_RETENTION_ABOX);
-	(void)peek(&pmu, "ABOX_CPU_CONFIGURATION", PMU_ABOX_CPU_CONFIG);
-	(void)peek(&pmu, "ABOX_CPU_STATUS", PMU_ABOX_CPU_STATUS);
-	(void)peek(&pmu, "ABOX_CPU_OPTION", PMU_ABOX_CPU_OPTION);
-	(void)peek(&pmu, "ABOX_CPU_STANDBY", PMU_ABOX_CPU_STANDBY);
+	/* 172 on the tablet: the 9810's ABOX_CPU_* / GPIO_MODE / PAD_RETENTION offsets are not this
+	 * SoC's (9611 has DISPAUD_CONFIGURATION 0x4000, kept above; PAD_RETENTION_DISPAUD is 0x1208).
+	 * Reading 0x415c on 9611 raised an SError (ESR 0xbf000002) and panicked at step 1, log-172.
+	 * The CPU fields stay untouched on 9611: bypass keeps ABOX's CPU off by never touching them,
+	 * and step 2's "switch a running CPU off" is skipped on this SoC (HAKIOS_SOC_HAS_ABOX_CPU). */
 	on_at_boot = (status & 0xF) == 0xF;
 	say("abox: 1: the AUD domain is %s\n", on_at_boot ? "ON already (the boot left it so)" : (status & 0xF) == 0 ? "off" :
 	    "neither on nor off");
@@ -508,7 +524,9 @@ step_power(void)
 	(void)peek(&abox, "REMAP_ADDR", ABOX_REMAP_ADDR);
 	(void)peek(&abox, "DYN_CLOCK_OFF", ABOX_DYN_CLOCK_OFF);
 	(void)peek(&abox, "QCHANNEL_DISABLE", ABOX_QCHANNEL_DISABLE);
-	/* bypass: ABOX's CPU stays off, released last of all in abox_enable() and never here */
+	/* bypass: ABOX's CPU stays off, released last of all in abox_enable() and never here.
+	 * On 9611 the 9810 CPU offsets are not named (step 1, log-172): say so and touch nothing. */
+#if HAKIOS_SOC_HAS(ABOX_CPU)
 	if ((rd(&pmu, PMU_ABOX_CPU_OPTION) & PMU_ABOX_CPU_ENABLE) || (rd(&pmu, PMU_ABOX_CPU_CONFIG) & 1)) {
 		say("abox: 2: ABOX's CPU is on: off again (abox.c's order: released first, then its power)\n");
 		(void)poke_bits(&pmu, "ABOX_CPU_OPTION", PMU_ABOX_CPU_OPTION, PMU_ABOX_CPU_ENABLE, 0);
@@ -517,6 +535,9 @@ step_power(void)
 		say("abox: 2: ABOX's CPU is off and stays so (bypass)\n");
 	}
 	(void)peek(&pmu, "ABOX_CPU_STATUS", PMU_ABOX_CPU_STATUS);
+#else
+	say("abox: 2: this SoC's ABOX CPU fields are not named: bypass leaves its CPU off by never touching them\n");
+#endif
 	return true;
 }
 
@@ -528,6 +549,9 @@ cmu_ratio(const char *what, uint32_t off, uint32_t mask, uint32_t value)
 {
 	uint64_t took;
 
+	/* said before the first access: a fault leaves the name of the divider that faulted as the last line (esp-205's
+	 * six-to-a-line read could not say which of them faulted) */
+	say("abox: 3: about to set %s at CMU_AUD +%#x (mask %#x, value %#x)\n", what, off, mask, value);
 	(void)poke_bits(&cmu, what, off, mask, value);
 	if (!wait_bits(&cmu, off, CMU_DIV_BUSY, 0, 1000, &took)) {
 		say("abox: 3: %s still busy after %llu us\n", what, took);
@@ -580,6 +604,88 @@ step_clocks(void)
 		say("abox: 3: ACPM answered %d\n", error);
 	}
 	say("abox: 3: about to write SYSREG_AUD MISC_CON and CMU_AUD (dividers, UAIF1's mux, PLL_AUD, two Q-channels)\n");
+	/*
+	 * abox_ro=1: look, write nothing. The SYSREG block first (0x14810000, the device tree's "sysreg"), then one register
+	 * of the audio clock block (0x14980000). The boot stops on the first access of the clock block (esp-199 and esp-202
+	 * both did, with the gates open in two ways), so this says which of the two blocks it is, and where: the last line
+	 * on the screen is the one that hung.
+	 */
+	{
+		uint32_t ro = 0;
+
+		if (PE_parse_boot_argn("abox_ro", &ro, sizeof(ro)) && ro) {
+			say("abox: 3: abox_ro=1: reading SYSREG_AUD at 0x%x first (writes nothing)\n", ABOX_SYSREG_PA);
+			say("abox: 3: abox_ro: SYSREG_AUD +0x0 %#x, +0x4 %#x, +0x8 %#x\n", rd(&sysreg, 0), rd(&sysreg, 4),
+			    rd(&sysreg, 8));
+			say("abox: 3: abox_ro: about to read the audio clock block at 0x%x (the line after this one is the answer)\n",
+			    ABOX_CMU_PA);
+			say("abox: 3: abox_ro: DISPAUD +0x0 %#x, PLL_CON0 (+0x160) %#x\n", rd(&cmu, 0), rd(&cmu, 0x160));
+			say("abox: 3: abox_ro: PLL_CON1 %#x, CON2 %#x, CON3 %#x, CON4 %#x; MUX_AUD %#x (CON2 of the mux %#x)\n",
+			    rd(&cmu, 0x0164), rd(&cmu, 0x0168), rd(&cmu, 0x016C), rd(&cmu, 0x0170),
+			    rd(&cmu, EXYNOS_ABOX_CMU_MUX_AUD), rd(&cmu, 0x0108));
+			say("abox: 3: abox_ro: MUX_UAIF1 %#x, MUX_UAIF2 %#x; QCH ACLK %#x BCLK0 %#x BCLK1 %#x BCLK2 %#x GPIO %#x\n",
+			    rd(&cmu, CMU_MUX_UAIF1), rd(&cmu, EXYNOS_ABOX_CMU_MUX_UAIF2), rd(&cmu, EXYNOS_ABOX_CMU_QCH_ACLK),
+			    rd(&cmu, EXYNOS_ABOX_CMU_QCH_BCLK0), rd(&cmu, EXYNOS_ABOX_CMU_QCH_BCLK1),
+			    rd(&cmu, 0x3020), rd(&cmu, EXYNOS_ABOX_CMU_QCH_GPIO));
+			say("abox: 3: abox_ro: gates ACLK %#x BCLK_UAIF2 %#x UAIF2 %#x SMMU %#x; ABOX SYSPOWER %#x, QCHANNEL_DISABLE %#x\n",
+			    rd(&cmu, EXYNOS_ABOX_CMU_GATE_ACLK), rd(&cmu, EXYNOS_ABOX_CMU_GATE_BCLK_UAIF2),
+			    rd(&cmu, EXYNOS_ABOX_CMU_GATE_UAIF2), rd(&cmu, EXYNOS_ABOX_CMU_GATE_SMMU),
+			    rd(&abox, ABOX_SYSPOWER_CTRL), rd(&abox, ABOX_QCHANNEL_DISABLE));
+			say("abox: 3: abox_ro: UAIF2 CTRL0 %#x, CTRL1 %#x (resets 0x01000010 and 0)\n", rd(&abox, ABOX_UAIF_CTRL0(2)),
+			    rd(&abox, ABOX_UAIF_CTRL1(2)));
+			/*
+			 * abox_w=1: the write test runs here, before the divider reads. esp-205 read the PLL registers and then
+			 * faulted the bus (ESR 0xbf000002) inside the six divider reads that used to come first, so the write
+			 * test behind them never ran: one faulting read hid a write that may be fine.
+			 */
+			{
+				uint32_t w = 0;
+
+				if (PE_parse_boot_argn("abox_w", &w, sizeof(w)) && w) {
+					uint32_t before = rd(&cmu, CMU_PLL_LOCKTIME);
+
+					say("abox: 3: abox_w=1: about to write PLL_LOCKTIME back with the value it reads (%#x)\n", before);
+					wr(&cmu, CMU_PLL_LOCKTIME, before);
+					say("abox: 3: abox_w=1: the write was taken; it reads %#x\n", rd(&cmu, CMU_PLL_LOCKTIME));
+				}
+			}
+			{
+				uint32_t stop = 0;
+
+				if (PE_parse_boot_argn("abox_stop", &stop, sizeof(stop)) && stop) {
+					extern void loader_return(void);
+
+					say("abox: 3: abox_stop=1: dump complete; hand the log back to the loader now\n");
+					loader_return();
+				}
+			}
+			/*
+			 * One divider per line, its name first: a fault then leaves the name of the divider that faulted as the last
+			 * line, which the six-to-a-line call in esp-205 could not say.
+			 */
+			say("abox: 3: abox_ro: DIV_AUDIF (+%#x) ", CMU_DIV_AUDIF);
+			say("%#x\n", rd(&cmu, CMU_DIV_AUDIF));
+			say("abox: 3: abox_ro: DIV_BUS (+%#x) ", CMU_DIV_BUS);
+			say("%#x\n", rd(&cmu, CMU_DIV_BUS));
+			say("abox: 3: abox_ro: DIV_UAIF0 (+%#x) ", EXYNOS_ABOX_CMU_DIV_UAIF0);
+			say("%#x\n", rd(&cmu, EXYNOS_ABOX_CMU_DIV_UAIF0));
+			say("abox: 3: abox_ro: DIV_UAIF1 (+%#x) ", CMU_DIV_UAIF1);
+			say("%#x\n", rd(&cmu, CMU_DIV_UAIF1));
+			say("abox: 3: abox_ro: DIV_UAIF2 (+%#x) ", EXYNOS_ABOX_CMU_DIV_UAIF2);
+			say("%#x\n", rd(&cmu, EXYNOS_ABOX_CMU_DIV_UAIF2));
+			say("abox: 3: abox_ro: DIV_BUSP (+%#x) ", CMU_DIV_BUSP);
+			say("%#x\n", rd(&cmu, CMU_DIV_BUSP));
+			say("abox: 3: abox_ro=1: both blocks answered; stopping before any other write\n");
+			return false;
+		}
+	}
+#if HAKIOS_SOC_HAS(ABOX_CMU_DISPAUD)
+	/* 9611 (log-174): the read-only peeks below are skipped. Reading PLL_CON0 at the wrong
+	 * offset (the CPU-user mux PLL, 0x0120) faulted the bus in step 3 on the tablet; the
+	 * correct PLL_AUD is at 0x0160. Writing dividers first (below) also avoids reading a
+	 * divider whose BUSY bit is set while its clock is off. */
+	say("abox: 3: (9611 DISPAUD clocks: no pre-reads; the divider writes below say what took)\n");
+#else
 	(void)peek(&cmu, "PLL_CON0", CMU_PLL_CON0);
 	(void)peek(&cmu, "PLL_CON3", CMU_PLL_CON3);
 	(void)peek(&cmu, "MUX_CLK_AUD_CPU", CMU_MUX_CPU);
@@ -591,11 +697,57 @@ step_clocks(void)
 	(void)peek(&cmu, "QCH GPIO_AUD", CMU_QCH_GPIO);
 	(void)peek(&cmu, "GATE BCLK_UAIF1", CMU_GATE_BCLK_UAIF1);
 	(void)peek(&cmu, "GATE RSTNSYNC_UAIF1", CMU_GATE_RSTN_UAIF1);
+#endif
+#if HAKIOS_SOC_HAS(ABOX_CMU_DISPAUD)
+	/* 9611 (log-174): do not write SYSREG_DISPAUD+0x32C (the 9810's MISC_CON). That write
+	 * faulted the bus (ESR 0xbf000002, FAR 0x1e6f44038) right after the SNPS_EMA read;
+	 * the register is not named on this SoC's sysreg map, so say so once and go on. */
+	say("abox: 3: (9611: SYSREG_DISPAUD MISC_CON not written: not a named register here, log-174)\n");
+#else
 	(void)peek(&sysreg, "BUS_COMPONENT_DRCG_EN", SYSREG_DRCG_EN);
 	(void)peek(&sysreg, "SNPS_EMA", SYSREG_SNPS_EMA);
 	(void)poke(&sysreg, "MISC_CON", SYSREG_MISC_CON, 1);
+#endif
 
 	/* the dividers first, while PLL_AUD may still be off: when it comes up, nothing downstream runs faster than meant */
+#if HAKIOS_SOC_HAS(ABOX_CMU_DISPAUD)
+	/*
+	 * This SoC's DISPAUD block (0x14980000) hangs the CPU on a read until the two gates that clock it and the QCH in
+	 * front of it are open, as the G3D's did before esp-195. Samsung's cmucal-sfr.c: TOP 0x12100000
+	 * CLK_CON_GAT_GATE_CLKCMU_DISPAUD_AUD 0x2038 and _CPU 0x203C; CORE 0x120f0000
+	 * QCH_CON_LHS_AXI_P_DISPAUD_QCH 0x3170. Bit 0 is the gate.
+	 */
+	say("abox: 3: the gates in front of DISPAUD: TOP +0x2038 %#x, +0x203c %#x; CORE +0x3170 %#x\n",
+	    rd(&top, 0x2038), rd(&top, 0x203c), rd(&core, 0x3170));
+	/*
+	 * These two are Samsung clk-gates with three fields, not a single enable bit (cmucal-sfr_exynos9610.h:
+	 * ..._DISPAUD_AUD_CG_VAL, ..._MANUAL, ..._ENABLE_AUTOMATIC_CLKGATING): a gate whose bit 0 is set and its MANUAL
+	 * bit not is not taken, which is what esp-199 saw. So both low bits go in: CG_VAL (the clock on) and MANUAL.
+	 */
+	/* the fields are CG_VAL bit 21 and MANUAL bit 20, not bits 0 and 1 (cmucal-sfr.c: CLK_CON_GAT_GATE_CLKCMU_DISPAUD_AUD
+	 * _CG_VAL 21, _MANUAL 20; esp-207 wrote bits 0,1 and both read back unchanged) */
+	(void)poke_bits(&top, "GATE DISPAUD_AUD (CG_VAL + MANUAL, bits 21,20)", 0x2038, 0x300000, 0x300000);
+	(void)poke_bits(&top, "GATE DISPAUD_CPU (CG_VAL + MANUAL, bits 21,20)", 0x203c, 0x300000, 0x300000);
+	(void)poke_bits(&core, "QCH DISPAUD", 0x3170, 1, 1);
+	say("abox: 3: now TOP +0x2038 %#x, +0x203c %#x; CORE +0x3170 %#x\n", rd(&top, 0x2038), rd(&top, 0x203c),
+	    rd(&core, 0x3170));
+
+	/* 9611: DIV_CLK_DISPAUD_BUSP (0x1830) divides the display mux clock, not AUD_BUS, and
+	 * its ratio field is 3 bits. It is the DECON/display APB divider: do not write it here. */
+	if (!cmu_ratio("DIV_CLK_AUD_BUS", CMU_DIV_BUS, 0x7, AUD_DIV_BUS) ||
+	    !cmu_ratio("DIV_CLK_AUD_AUDIF", CMU_DIV_AUDIF, 0x1FF, AUD_DIV_AUDIF) ||
+	    !cmu_ratio(uif == 2 ? "DIV_CLK_AUD_UAIF2" : "DIV_CLK_AUD_UAIF1",
+		uif == 2 ? EXYNOS_ABOX_CMU_DIV_UAIF2 : CMU_DIV_UAIF1, 0x1FF, AUD_DIV_UAIF1) ||
+	    !cmu_ratio(uif == 2 ? "MUX_CLK_AUD_UAIF2" : "MUX_CLK_AUD_UAIF1",
+		uif == 2 ? EXYNOS_ABOX_CMU_MUX_UAIF2 : CMU_MUX_UAIF1, 0x1, 0)) {
+		say("abox: 3: a divider or the mux did not take its value\n");
+		return false;
+	}
+	if (uif == 2) {
+		/* UAIF2's BCLK gate is QCH_CON_ABOX_QCH_S_BCLK2 (0x3020), as UAIF1's is BCLK1 (0x301c) */
+		qch_on("QCH ABOX_BCLK2 (UAIF2's bclk_gate)", 0x3020);
+	}
+#else
 	if (!cmu_ratio("DIV_CLK_AUD_BUS", CMU_DIV_BUS, 0x7, AUD_DIV_BUS) ||
 	    !cmu_ratio("DIV_CLK_AUD_BUSP", CMU_DIV_BUSP, 0x3, AUD_DIV_BUSP) ||
 	    !cmu_ratio("DIV_CLK_AUD_AUDIF", CMU_DIV_AUDIF, 0x1FF, AUD_DIV_AUDIF) ||
@@ -604,6 +756,7 @@ step_clocks(void)
 		say("abox: 3: a divider or the mux did not take its value\n");
 		return false;
 	}
+#endif
 
 	con0 = rd(&cmu, CMU_PLL_CON0);
 	want = (PLL_AUD_M << 16) | (PLL_AUD_P << 8) | PLL_AUD_S;
@@ -635,10 +788,17 @@ step_clocks(void)
 	qch_on("QCH SYSMMU_AUD (the SysMMU's aclk)", CMU_QCH_SYSMMU);
 
 	hz = pll_hz();
+#if HAKIOS_SOC_HAS(ABOX_CMU_DISPAUD)
+	say("abox: 3: PLL_AUD %llu Hz; so ACLK %llu, AUDIF %llu, UAIF1's BCLK %llu (want 1179648040, 589824020, "
+	    "73728002, 1536000; 9611 BUSP is the display divider, not read here)\n", hz, hz / ((rd(&cmu, CMU_DIV_BUS) & 7) + 1),
+	    hz / ((rd(&cmu, CMU_DIV_AUDIF) & 0x1FF) + 1),
+	    hz / ((rd(&cmu, CMU_DIV_AUDIF) & 0x1FF) + 1) / ((rd(&cmu, CMU_DIV_UAIF1) & 0x1FF) + 1));
+#else
 	say("abox: 3: PLL_AUD %llu Hz; so ACLK %llu, its APB %llu, AUDIF %llu, UAIF1's BCLK %llu (want 1179648040, 589824020, "
 	    "196608006, 73728002, 1536000)\n", hz, hz / ((rd(&cmu, CMU_DIV_BUS) & 7) + 1),
 	    hz / ((rd(&cmu, CMU_DIV_BUS) & 7) + 1) / ((rd(&cmu, CMU_DIV_BUSP) & 3) + 1), hz / ((rd(&cmu, CMU_DIV_AUDIF) & 0x1FF) + 1),
 	    hz / ((rd(&cmu, CMU_DIV_AUDIF) & 0x1FF) + 1) / ((rd(&cmu, CMU_DIV_UAIF1) & 0x1FF) + 1));
+#endif
 	if (hz < 1179000000 || hz > 1180300000) {
 		say("abox: 3: PLL_AUD is not at the 48 kHz family's rate: stopping here\n");
 		return false;
@@ -653,20 +813,25 @@ step_pins(void)
 {
 	say("abox: 4: about to set gpb1-0..3 of GPIO_AUD to UAIF1 (function 2, pull 1, as the device tree's aud-i2s1-bus), then "
 	    "release the pads' retention (PMU)\n");
-	(void)peek(&gpio, "gpb1 DRV", GPIO_GPB1 + GPIO_DRV);
-	(void)peek(&gpio, "gpb1 CONPDN", GPIO_GPB1 + GPIO_CONPDN);
-	(void)peek(&gpio, "gpb1 PUDPDN", GPIO_GPB1 + GPIO_PUDPDN);
-	(void)poke_bits(&gpio, "gpb1 CON", GPIO_GPB1 + GPIO_CON, UAIF1_PINS_MASK, UAIF1_PINS_FUNC);
-	(void)poke_bits(&gpio, "gpb1 PUD", GPIO_GPB1 + GPIO_PUD, UAIF1_PINS_MASK, UAIF1_PINS_PUD);
+	(void)peek(&gpio, "gpb1 DRV", gpio_gpb() + GPIO_DRV);
+	(void)peek(&gpio, "gpb1 CONPDN", gpio_gpb() + GPIO_CONPDN);
+	(void)peek(&gpio, "gpb1 PUDPDN", gpio_gpb() + GPIO_PUDPDN);
+	(void)poke_bits(&gpio, "gpb1 CON", gpio_gpb() + GPIO_CON, UAIF1_PINS_MASK, UAIF1_PINS_FUNC);
+	(void)poke_bits(&gpio, "gpb1 PUD", gpio_gpb() + GPIO_PUD, UAIF1_PINS_MASK, UAIF1_PINS_PUD);
 	pins_set = true;
-	if ((rd(&gpio, GPIO_GPB1 + GPIO_CON) & UAIF1_PINS_MASK) != UAIF1_PINS_FUNC) {
+	if ((rd(&gpio, gpio_gpb() + GPIO_CON) & UAIF1_PINS_MASK) != UAIF1_PINS_FUNC) {
 		say("abox: 4: the pins did not take function 2\n");
 		return false;
 	}
-	/* abox_pad_retention(false): OPTION's bit 28, then GPIO_MODE's bit 0 */
+	/* abox_pad_retention(false): OPTION's bit 28, then GPIO_MODE's bit 0. This SoC's PMU has no such fields (its
+	 * DISPAUD domain is the one power node), so they are only touched where the SoC header names them. */
+#ifdef EXYNOS_ABOX_PMU_PAD_RETENTION_ABOX
 	(void)poke_bits(&pmu, "PAD_RETENTION_ABOX_OPTION", PMU_PAD_RETENTION_ABOX, PMU_PAD_RELEASE, PMU_PAD_RELEASE);
 	(void)poke_bits(&pmu, "GPIO_MODE_ABOX_SYS_PWR_REG", PMU_GPIO_MODE_ABOX, 1, 1);
-	(void)peek(&gpio, "gpb1 DAT", GPIO_GPB1 + GPIO_DAT);
+#else
+	say("abox: 4: this SoC's PMU has no ABOX pad-retention or GPIO-mode field: the pads are not held\n");
+#endif
+	(void)peek(&gpio, "gpb1 DAT", gpio_gpb() + GPIO_DAT);
 	return true;
 }
 
@@ -688,11 +853,11 @@ uaif1_ctrl1(void)
 static void
 pins_toggle(const char *when)
 {
-	uint32_t last = rd(&gpio, GPIO_GPB1 + GPIO_DAT) & 0xF, changes[4] = { 0 };
+	uint32_t last = rd(&gpio, gpio_gpb() + GPIO_DAT) & 0xF, changes[4] = { 0 };
 	uint64_t start = now_us(), took;
 
 	for (int i = 0; i < 4000; i++) {
-		uint32_t now = rd(&gpio, GPIO_GPB1 + GPIO_DAT) & 0xF, diff = now ^ last;
+		uint32_t now = rd(&gpio, gpio_gpb() + GPIO_DAT) & 0xF, diff = now ^ last;
 
 		for (int pin = 0; pin < 4; pin++) {
 			changes[pin] += (diff >> pin) & 1;
@@ -707,7 +872,7 @@ pins_toggle(const char *when)
 static void
 uaif1_enable(bool on)
 {
-	(void)poke_bits(&abox, on ? "UAIF1_CTRL0 (SPK_ENABLE)" : "UAIF1_CTRL0 (SPK_ENABLE off)", ABOX_UAIF_CTRL0(1),
+	(void)poke_bits(&abox, on ? "UAIF_CTRL0 (SPK_ENABLE)" : "UAIF_CTRL0 (SPK_ENABLE off)", uaif_ctrl0(),
 	    UAIF_SPK_ENABLE, on ? UAIF_SPK_ENABLE : 0);
 	uaif_on = on;
 }
@@ -719,20 +884,20 @@ step_uaif(void)
 
 	say("abox: 5: about to make UAIF1 the master of an I2S of 2 x %u bits (CTRL1 %#x, Samsung's NB_NF: BCLK_POLARITY 1, "
 	    "WS_POLAR 0)\n", HAKIOS_ABOX_SLOT_BITS, ctrl1);
-	(void)peek(&abox, "UAIF1_STATUS", ABOX_UAIF_STATUS(1));
-	(void)poke_bits(&abox, "UAIF1_CTRL0", ABOX_UAIF_CTRL0(1), UAIF_SPK_ENABLE | UAIF_MODE_MASTER, UAIF_MODE_MASTER);
-	if (poke(&abox, "UAIF1_CTRL1", ABOX_UAIF_CTRL1(1), ctrl1) != ctrl1) {
+	(void)peek(&abox, "UAIF_STATUS", uaif_status());
+	(void)poke_bits(&abox, "UAIF_CTRL0", uaif_ctrl0(), UAIF_SPK_ENABLE | UAIF_MODE_MASTER, UAIF_MODE_MASTER);
+	if (poke(&abox, "UAIF_CTRL1", uaif_ctrl1_off(), ctrl1) != ctrl1) {
 		return false;
 	}
 	if (bclk_on) {
-		(void)poke_bits(&abox, "QCHANNEL_DISABLE (BCLK_UAIF1)", ABOX_QCHANNEL_DISABLE, QCHANNEL_BCLK_UAIF1, QCHANNEL_BCLK_UAIF1);
+		(void)poke_bits(&abox, "QCHANNEL_DISABLE (BCLK_UAIF1)", ABOX_QCHANNEL_DISABLE, uaif_qch(), uaif_qch());
 	}
 	/* a moment of UAIF1 alone, nothing routed to it, no amplifier on: do its clocks come out? */
 	pins_toggle("with UAIF1 off");
 	uaif1_enable(true);
 	spin_us(50000);
 	pins_toggle("with UAIF1 on");
-	(void)peek(&abox, "UAIF1_STATUS", ABOX_UAIF_STATUS(1));
+	(void)peek(&abox, "UAIF_STATUS", uaif_status());
 	uaif1_enable(false);
 	return true;
 }
@@ -781,18 +946,18 @@ step_route(void)
 	if (route_sifs1) {
 		(void)poke_bits(&abox, "SPUS_CTRL0 (chain 0)", ABOX_SPUS_CTRL0, SPUS_CHAIN_MASK, SPUS_OUT_SIFS1);
 		(void)poke_bits(&abox, "SPUS_CTRL1 (SIFS1 from OUT0)", ABOX_SPUS_CTRL1, SPUS_SIFS1_SEL_MASK, 0);
-		(void)poke_bits(&abox, "ROUTE_CTRL0 (UAIF1 SPK)", ABOX_ROUTE_CTRL0, 0xFu << ROUTE_UAIF1_SHIFT,
-		    ROUTE_SIFS1 << ROUTE_UAIF1_SHIFT);
+		(void)poke_bits(&abox, "ROUTE_CTRL0 (UAIF1 SPK)", ABOX_ROUTE_CTRL0, 0xFu << uaif_route_shift(),
+		    ROUTE_SIFS1 << uaif_route_shift());
 	} else {
 		(void)poke_bits(&abox, "SPUS_CTRL0 (chain 0)", ABOX_SPUS_CTRL0, SPUS_CHAIN_MASK, SPUS_OUT_SIFS0);
 		(void)poke_bits(&abox, "SPUS_CTRL1 (MIXP_FORMAT)", ABOX_SPUS_CTRL1, SPUS_MIXP_FORMAT_MASK, format);
-		(void)poke_bits(&abox, "ROUTE_CTRL0 (UAIF1 SPK)", ABOX_ROUTE_CTRL0, 0xFu << ROUTE_UAIF1_SHIFT,
-		    ROUTE_SIFS0 << ROUTE_UAIF1_SHIFT);
+		(void)poke_bits(&abox, "ROUTE_CTRL0 (UAIF1 SPK)", ABOX_ROUTE_CTRL0, 0xFu << uaif_route_shift(),
+		    ROUTE_SIFS0 << uaif_route_shift());
 		(void)poke_bits(&abox, "SPUS_CTRL2 (MIXP_FLUSH)", ABOX_SPUS_CTRL2, 1, 1);
 	}
 	sample_banks();
 	return (rd(&abox, ABOX_SPUS_CTRL0) & SPUS_CHAIN_MASK) == (route_sifs1 ? SPUS_OUT_SIFS1 : SPUS_OUT_SIFS0) &&
-	       ((rd(&abox, ABOX_ROUTE_CTRL0) >> ROUTE_UAIF1_SHIFT) & 0xF) == (route_sifs1 ? ROUTE_SIFS1 : ROUTE_SIFS0);
+	       ((rd(&abox, ABOX_ROUTE_CTRL0) >> uaif_route_shift()) & 0xF) == (route_sifs1 ? ROUTE_SIFS1 : ROUTE_SIFS0);
 }
 
 /* RDMA0: how the stream's memory is read */
@@ -1259,7 +1424,7 @@ stream_start(void)
 		(void)poke_bits(&abox, "SYSPOWER_CTRL (DRAM on)", ABOX_SYSPOWER_CTRL, 1, 1);
 		(void)peek(&abox, "SYSPOWER_STATUS", ABOX_SYSPOWER_STATUS);
 		(void)poke_bits(&abox, "QCHANNEL_DISABLE (ACLK, BCLK_UAIF1)", ABOX_QCHANNEL_DISABLE,
-		    QCHANNEL_ACLK | QCHANNEL_BCLK_UAIF1, QCHANNEL_ACLK | QCHANNEL_BCLK_UAIF1);
+		    QCHANNEL_ACLK | uaif_qch(), QCHANNEL_ACLK | uaif_qch());
 	}
 	if (!dma->prepare(area_pa, RING_BYTES, PERIOD_BYTES)) {
 		say("abox: %u: RDMA0 did not take the ring\n", step);
@@ -1269,7 +1434,7 @@ stream_start(void)
 	clock_writes[1] = rd(&cmu, CMU_DIV_AUDIF);
 	clock_writes[2] = rd(&cmu, CMU_DIV_UAIF1);
 	say("abox: %u: about to start: UAIF1 first, then RDMA0 (%s), Samsung's order for these links\n", step, dma->name);
-	(void)peek(&abox, "UAIF1_STATUS", ABOX_UAIF_STATUS(1));
+	(void)peek(&abox, "UAIF_STATUS", uaif_status());
 	uaif1_enable(true);
 	if (!dma->start()) {
 		return false;
@@ -1281,7 +1446,7 @@ stream_start(void)
 	say("abox: %u: RDMA0 STATUS each ms: %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x\n", step, s[0], s[1], s[2], s[3], s[4], s[5],
 	    s[6], s[7], s[8], s[9]);
 	(void)peek(&abox, "RDMA0_CTRL0", R0(RDMA_CTRL0));
-	(void)peek(&abox, "UAIF1_STATUS", ABOX_UAIF_STATUS(1));
+	(void)peek(&abox, "UAIF_STATUS", uaif_status());
 	pins_toggle("with the stream on");
 	return true;
 }
@@ -1299,9 +1464,9 @@ stream_stop(void)
 	if (uaif_on) {
 		uaif1_enable(false);
 	}
-	(void)peek(&abox, "UAIF1_STATUS", ABOX_UAIF_STATUS(1));
+	(void)peek(&abox, "UAIF_STATUS", uaif_status());
 	if (syspower && !rdma_on) {
-		(void)poke_bits(&abox, "QCHANNEL_DISABLE (as it was)", ABOX_QCHANNEL_DISABLE, QCHANNEL_ACLK | QCHANNEL_BCLK_UAIF1,
+		(void)poke_bits(&abox, "QCHANNEL_DISABLE (as it was)", ABOX_QCHANNEL_DISABLE, QCHANNEL_ACLK | uaif_qch(),
 		    qch_was);
 		(void)poke_bits(&abox, "SYSPOWER_CTRL (as it was)", ABOX_SYSPOWER_CTRL, 1, syspower_was);
 	}
@@ -1418,7 +1583,7 @@ stream_run(uint64_t tone_until_us, uint64_t until_us)
 			    (now - start) / 1000000, (now - start) / 100000 % 10, status, (status & RDMA_PROGRESS) ? 1u : 0u,
 			    RDMA_RBUF_OFFSET(status),
 			    RDMA_RBUF_CNT(status), rate, BYTES_PER_SECOND, by_clock ? " (refilled by the clock)" : "", refilled,
-			    rd(&abox, R0(RDMA_CTRL0)), rd(&abox, ABOX_UAIF_STATUS(1)));
+			    rd(&abox, R0(RDMA_CTRL0)), rd(&abox, uaif_status()));
 			if (steps >= 8) {
 				say("abox: 8: from iOS %llu frames (%llu lost), %llu fed, %llu periods short of frames\n", sink_frames, sink_lost,
 				    fed_frames, short_periods);
@@ -1613,8 +1778,10 @@ uaif0_prepare(void)
 	(void)poke_bits(&gpio, "gpb0 CON (UAIF0)", GPIO_GPB0 + GPIO_CON, UAIF0_PINS_MASK, UAIF0_PINS_FUNC);
 	(void)poke_bits(&gpio, "gpb0 PUD", GPIO_GPB0 + GPIO_PUD, UAIF0_PINS_MASK, UAIF0_PINS_PUD);
 	rec_pins_set = true;
+#ifdef EXYNOS_ABOX_PMU_PAD_RETENTION_ABOX
 	(void)poke_bits(&pmu, "PAD_RETENTION_ABOX_OPTION", PMU_PAD_RETENTION_ABOX, PMU_PAD_RELEASE, PMU_PAD_RELEASE);
 	(void)poke_bits(&pmu, "GPIO_MODE_ABOX_SYS_PWR_REG", PMU_GPIO_MODE_ABOX, 1, 1);
+#endif
 	(void)poke(&abox, "UAIF0_CTRL1", ABOX_UAIF_CTRL1(0), uaif1_ctrl1());
 	(void)poke_bits(&abox, "UAIF0_CTRL0 (master, DATA_MODE 1, IRQ_MODE 0)", ABOX_UAIF_CTRL0(0),
 	    UAIF_MODE_MASTER | UAIF_DATA_MODE | UAIF_IRQ_MODE, UAIF_MODE_MASTER | UAIF_DATA_MODE);
@@ -1981,7 +2148,7 @@ follow_headphones(void)
 		route = rd(&abox, ABOX_ROUTE_CTRL0);
 		hp_route_was = route & 0xFu;
 		(void)poke_bits(&abox, "ROUTE_CTRL0 (UAIF0 SPK from UAIF1's SIF)", ABOX_ROUTE_CTRL0, 0xFu,
-		    (route >> ROUTE_UAIF1_SHIFT) & 0xFu);
+		    (route >> uaif_route_shift()) & 0xFu);
 		(void)poke_bits(&abox, "UAIF0_CTRL0 (SPK_ENABLE)", ABOX_UAIF_CTRL0(0), UAIF_SPK_ENABLE, UAIF_SPK_ENABLE);
 		hp_on = true;
 	} else {
@@ -2009,9 +2176,11 @@ put_back(void)
 		stream_stop();
 	}
 	if (pins_set) {
-		(void)poke_bits(&gpio, "gpb1 CON (idle)", GPIO_GPB1 + GPIO_CON, UAIF1_PINS_MASK, UAIF1_PINS_IDLE);
+		(void)poke_bits(&gpio, "gpb1 CON (idle)", gpio_gpb() + GPIO_CON, UAIF1_PINS_MASK, UAIF1_PINS_IDLE);
+#ifdef EXYNOS_ABOX_PMU_GPIO_MODE_ABOX
 		/* abox_pad_retention(true): GPIO_MODE's bit 0, so that the pads are held through the power-down */
 		(void)poke_bits(&pmu, "GPIO_MODE_ABOX_SYS_PWR_REG", PMU_GPIO_MODE_ABOX, 1, 1);
+#endif
 	}
 	if (powered_here && !rdma_on) {
 		(void)poke_bits(&pmu, "AUD_CONFIGURATION (off)", PMU_AUD_CONFIGURATION, 0xF, 0);
@@ -2088,9 +2257,9 @@ hakios_exynos_abox_quiesce(void)
 		stopped = wait_bits(&abox, R0(RDMA_CTRL0), RDMA_ENABLE, 0, DMA_STOP_US, &took);
 	}
 	spin_us(FIFO_FLUSH_US);
-	wr(&abox, ABOX_UAIF_CTRL0(1), rd(&abox, ABOX_UAIF_CTRL0(1)) & ~UAIF_SPK_ENABLE);
+	wr(&abox, uaif_ctrl0(), rd(&abox, uaif_ctrl0()) & ~UAIF_SPK_ENABLE);
 	say("abox: at the run's end: RDMA0 %s (%llu us), UAIF1's SPK_ENABLE off (CTRL0 %#x)\n", stopped ? "stopped" :
-	    "has NOT said it stopped", took, rd(&abox, ABOX_UAIF_CTRL0(1)));
+	    "has NOT said it stopped", took, rd(&abox, uaif_ctrl0()));
 }
 
 void
@@ -2127,6 +2296,15 @@ hakios_exynos_abox_init(void)
 	PE_parse_boot_argn("abox_ring_pa", &ring_pa, sizeof(ring_pa));
 	PE_parse_boot_argn("abox_mic", &mic_for_ios, sizeof(mic_for_ios));
 	PE_parse_boot_argn("abox_tone", &boot_tone, sizeof(boot_tone));
+	{
+		uint32_t iface = 0;
+
+		if (PE_parse_boot_argn("abox_uaif", &iface, sizeof(iface)) && (iface == 1 || iface == 2)) {
+			uif = iface;
+		}
+		say("abox: the speakers are on %s (%s)\n", uaif_name(), uif == 2 ? "gpb2-0..3, the Tab S6 Lite's SPK link" :
+		    "gpb1-0..3, the S9's");
+	}
 #if __has_include(<vm/vm_kern_xnu.h>)   /* xnu-12377: abox_rmem boot-arg; early ring alloc (below-4-GB RAM is scarce) */
 	PE_parse_boot_argn("abox_rmem", &use_rmem, sizeof(use_rmem));
 	if (steps >= 7) {
@@ -2223,21 +2401,25 @@ console_state(void)
 {
 	uint32_t aud = rd(&pmu, PMU_AUD_STATUS);
 
+#if HAKIOS_SOC_HAS(ABOX_CPU)
 	say("abox> AUD_STATUS %#x, ABOX_CPU_CONFIGURATION %#x STATUS %#x; a run %s\n", aud, rd(&pmu, PMU_ABOX_CPU_CONFIG),
 	    rd(&pmu, PMU_ABOX_CPU_STATUS), busy ? "is going on" : "is not going on");
+#else
+	say("abox> AUD_STATUS %#x; a run %s (9611: the CPU fields are not named)\n", aud, busy ? "is going on" : "is not going on");
+#endif
 	if ((aud & 0xF) != 0xF) {
 		say("abox> the AUD domain is not on: nothing of the block is read\n");
 		return;
 	}
 	say("abox> PLL_CON0 %#x, DIV AUDIF %#x, DIV UAIF1 %#x, MUX UAIF1 %#x; gpb1 CON %#x DAT %#x\n", rd(&cmu, CMU_PLL_CON0),
-	    rd(&cmu, CMU_DIV_AUDIF), rd(&cmu, CMU_DIV_UAIF1), rd(&cmu, CMU_MUX_UAIF1), rd(&gpio, GPIO_GPB1 + GPIO_CON),
-	    rd(&gpio, GPIO_GPB1 + GPIO_DAT));
+	    rd(&cmu, CMU_DIV_AUDIF), rd(&cmu, CMU_DIV_UAIF1), rd(&cmu, CMU_MUX_UAIF1), rd(&gpio, gpio_gpb() + GPIO_CON),
+	    rd(&gpio, gpio_gpb() + GPIO_DAT));
 	say("abox> SYSPOWER_CTRL %#x STATUS %#x, QCHANNEL_DISABLE %#x, ROUTE_CTRL0 %#x, SPUS_CTRL0 %#x CTRL1 %#x, SBANK_RDMA0 %#x\n",
 	    rd(&abox, ABOX_SYSPOWER_CTRL), rd(&abox, ABOX_SYSPOWER_STATUS), rd(&abox, ABOX_QCHANNEL_DISABLE),
 	    rd(&abox, ABOX_ROUTE_CTRL0), rd(&abox, ABOX_SPUS_CTRL0), rd(&abox, ABOX_SPUS_CTRL1), rd(&abox, ABOX_SPUS_SBANK_RDMA(0)));
 	say("abox> UAIF1 CTRL0 %#x CTRL1 %#x STATUS %#x; RDMA0 CTRL0 %#x CTRL1 %#x BUF %#x-%#x OFFSET %#x STR %#x VOL %#x "
-	    "LIMIT %#x STATUS %#x; SysMMU CTRL %#x\n", rd(&abox, ABOX_UAIF_CTRL0(1)), rd(&abox, ABOX_UAIF_CTRL1(1)),
-	    rd(&abox, ABOX_UAIF_STATUS(1)), rd(&abox, R0(RDMA_CTRL0)), rd(&abox, R0(RDMA_CTRL1)), rd(&abox, R0(RDMA_BUF_STR)),
+	    "LIMIT %#x STATUS %#x; SysMMU CTRL %#x\n", rd(&abox, uaif_ctrl0()), rd(&abox, uaif_ctrl1_off()),
+	    rd(&abox, uaif_status()), rd(&abox, R0(RDMA_CTRL0)), rd(&abox, R0(RDMA_CTRL1)), rd(&abox, R0(RDMA_BUF_STR)),
 	    rd(&abox, R0(RDMA_BUF_END)), rd(&abox, R0(RDMA_BUF_OFFSET)), rd(&abox, R0(RDMA_STR_POINT)),
 	    rd(&abox, R0(RDMA_VOL_FACTOR)), rd(&abox, R0(RDMA_SBACK_LIMIT)), rd(&abox, R0(RDMA_STATUS)), rd(&mmu, MMU_CTRL));
 }

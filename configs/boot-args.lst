@@ -1,5 +1,6 @@
 abl_fdt	k
 abox	k
+tas2562	k
 abox_bass	k
 abox_bclk_on	k
 abox_burst	k
@@ -18,6 +19,7 @@ abox_sbank	k
 abox_secs	k
 abox_syspower	k
 abox_tone	k
+abox_uaif	k
 abox_vol	k
 adreno	k
 adreno_blind	k
