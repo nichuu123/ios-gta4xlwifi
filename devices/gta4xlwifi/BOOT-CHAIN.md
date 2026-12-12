@@ -1933,3 +1933,45 @@ The kernel takes the **last** `ufs_shared_pa` on the line, and the payload still
 image could not be mounted, init fell through to `exec /sbin/launchd.darwin` ("No such file or directory") and stopped.
 The rest of init's 36 checks passed except the audio plug-in one, which needs the system image. **The payload must not
 carry `ufs_shared_pa` at all**; the loader's own value is the one that matches the page it filled.
+
+### esp-221: SpringBoard, and the job that waited for a ringer that never came
+
+esp-221 (`d6cd7e7c…`, read-back identical) is the first boot in this set that reaches iOS. Its log is 1,332,673 bytes,
+taken with `fastboot oem log` + `get_staged` after the run returned:
+
+```
+cmdline: … bootcpu=1 cpus=8 … rd=md0 system_apfs=ufs_SYSTEM loader_return_after=200 … abox=8 abox_secs=6 abox_gain=96
+         abox_uaif=2 tas2562=2 … fps_log=1 ipad=1          (no TRUNCATED warning: 462 of 607 characters)
+-- the system image on /dev/ufs_SYSTEM as the root --          (no mount failure, no FAIL line)
+=== init: process 1, started as /sbin/launchd ===
+$ exec /sbin/launchd.darwin
+com.apple.xpc.launchd|… Darwin Bootstrapper Version 7.0.0 …
+backboardd[17] [SystemShell] … jobLabel: com.apple.SpringBoard; pid: 7 …
+fps: 10 presented, 10 drawn, … boot framebuffer
+```
+
+So the whole chain now holds: the loader's page is the one the kernel reads, `ufs_SYSTEM` mounts, Apple's launchd
+runs, SpringBoard gets pid 7, the window server presents frames, and wifid, lsd, configd and the rest are up.
+
+**Still no sound, and the reason is the job, not the amplifier.** The demo job ran:
+
+```
+=== /redwood/etc/rc.jobs ===
+$ /redwood/bin/sound_test springboard wait 3 route tone 6 wait 2 raw 6
+abox: 8: /dev/hakios-audio plays through ABOX; the amplifiers start when iOS plays
+```
+
+Nothing followed the `$` line. `sound_test`'s first word, `springboard`, calls `wait_for_ringer()`, which polls
+`com.apple.springboard.ringerstate` for up to 600 s and only then plays; this boot never set that state, so the program
+was still in the loop when `loader_return_after=200` ended the run at 200 s. The tone was never asked for, so the
+amplifiers were never taken out of shutdown (`tas2562: start:` never appears).
+
+esp-222 (`47b75a38…`) changes the job and the run length, nothing in the kernel or the amplifier driver:
+
+- `userland/rc.jobs.aboxsound` is now `/redwood/bin/sound_test raw 6 wait 2 route tone 6`: the six seconds go **first**
+  and **straight to `/dev/hakios-audio`** (no audio server, no ringer wait, `raw()` in `src/sound_test.c`), then `route`
+  says where Darwin thinks its sound goes, then `tone 6` through an audio queue. Rebuilt with
+  `ALONE=1 RC=rc.launchd RC_JOBS=rc.jobs.aboxsound ./build.sh` and checked in the image
+  (`apfs.py cat userland/root.apfs /etc/rc.jobs`).
+- `loader_return_after=86400` instead of 200, so a run lasts as long as the tablet is on and the ear has time; the log
+  is read with `fastboot oem log` while it runs.
