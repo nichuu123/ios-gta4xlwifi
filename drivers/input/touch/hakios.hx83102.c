@@ -50,14 +50,39 @@
 #define BANK_DAT                0x04
 #define BANK_PUD                0x08
 
-#define X_MAX                   1199            /* the panel's display-coords, less one */
-#define Y_MAX                   1999
+#define PANEL_W                 1200            /* himax,panel-coords = <0 1200 0 2000>: the glass's own pixels */
+#define PANEL_H                 2000
 #define FINGERS                 10
 #define AREA_BYTES              12              /* (10 / 4 + 1) * 4: the width of each finger */
 #define REPORT_BYTES            (4 * FINGERS + AREA_BYTES + 4)  /* 56: the points, the areas, and the trailer */
 #define FINGER_COUNT_AT         (REPORT_BYTES - 4)
 
 #define POLL_MS                 8
+#define EDGE_SLACK              24              /* raw units past the range that are still a finger at the edge */
+
+/*
+ * The panel and the touch area are the same rectangle. The screen is the panel's own 1200 x 2000 pixels (the boot's
+ * fbwidth and fbheight, which the driver reads too, and which the iOS side lays itself out on), and the chip reports
+ * in those pixels: himax,display-coords = <0 1200 0 2000>. So the mapped point covers the whole picture, edge to edge.
+ *
+ * Calibration, if a tap ever lands away from the finger. Read the raw numbers (hx83102_log=1 says every sample, raw
+ * and mapped) and give the range the chip really uses:
+ *   hx_x_min, hx_x_max, hx_y_min, hx_y_max   the raw range that fills the screen (default 0 1199 0 1999)
+ *   hx_swap=1          the axes are exchanged
+ *   hx_flip_x=1, hx_flip_y=1   that axis is mirrored
+ * A raw value a little outside the range is a finger at the edge and is clamped into it. A value far outside it is not
+ * a finger: the report around it is torn (the chip was writing it as the bus read it) and the whole sample is dropped.
+ */
+static uint32_t screen_w = PANEL_W, screen_h = PANEL_H;
+static uint32_t x_max = PANEL_W - 1, y_max = PANEL_H - 1;
+static uint32_t raw_x_min, raw_x_max = PANEL_W - 1, raw_y_min, raw_y_max = PANEL_H - 1;
+static uint32_t swap_xy, flip_x, flip_y, log_samples;
+static uint32_t poll_us = 2000;            /* 500 looks a second: a swipe is sampled finer than the screen refreshes */
+static uint32_t deadband = 2;              /* a point must move this many panel pixels before it is a new MOVE */
+static uint32_t max_jump = 40;   /* 168: 120 let 32px single-sample spikes through (still scrolls sometimes) */            /* a move further than this many pixels in one sample is a torn read */
+static uint64_t jumps;                     /* samples held back as too far: said with the minute's line */
+static uint32_t raw_seen_x_min = 0xffff, raw_seen_x_max, raw_seen_y_min = 0xffff, raw_seen_y_max;
+static uint64_t torn;                      /* samples dropped as torn: said with the minute's line */
 
 static struct hakios_exynos_spi bus = {
 	.name = "hx83102-spi",
@@ -333,13 +358,47 @@ dump(const char *what, const uint8_t *b, uint32_t len)
  * what a digitizer sends, and which its gesture recognizers weigh as if the finger were travelling. Reported: swipes
  * jumped. Only a finger whose position changed (or whose state changed) becomes a sample now.
  */
+/* A raw coordinate of one axis, mapped to 0..max through the calibration. Clamped, never dropped. */
+static uint32_t
+calibrate(uint32_t raw, uint32_t low, uint32_t high, uint32_t max)
+{
+	if (high == low) {
+		return 0;
+	}
+	if (raw <= low) {
+		return 0;
+	}
+	if (raw >= high) {
+		return max;
+	}
+	return (uint32_t)((uint64_t)(raw - low) * max / (high - low));
+}
+
+/*
+ * A raw coordinate that the chip could not have measured: the sample is torn (the chip wrote it as the bus read it).
+ * A value a little past the range is a finger at the edge and is kept, but only a little: a slack of an eighth of the
+ * range let a torn sample through near an edge, and the jump that followed made iOS scroll instead of tap.
+ */
+static bool
+plausible(uint32_t raw, uint32_t low, uint32_t high)
+{
+	uint32_t slack = EDGE_SLACK;
+
+	return raw + slack >= low && raw <= high + slack && raw != 0xffff;
+}
+
 static void
 report(void)
 {
 	uint8_t b[REPORT_BYTES];
-	uint32_t x, y, fingers, mask = 0;
+	uint32_t x, y, rx, ry, fingers, mask = 0;
+	uint64_t when = mach_absolute_time();      /* the sample's time, not the time it takes to read and post it */
 	static uint32_t last_x[FINGERS], last_y[FINGERS];
 	static uint32_t down_mask;
+	static uint32_t gone[FINGERS];          /* samples in a row a finger that was down has been missing */
+	static uint32_t pending_x[FINGERS], pending_y[FINGERS];
+	static bool pending[FINGERS];           /* a far sample is waiting for a second one to agree with it */
+	static uint32_t says;
 
 	frames++;
 	if (hx_read(0x30, b, sizeof(b)) != 0) {
@@ -356,30 +415,127 @@ report(void)
 	if (fingers > FINGERS || fingers == 0x0f) {
 		fingers = 0;            /* 0xff: a bus with nothing on it, not fifteen fingers */
 	}
-	for (uint32_t i = 0; i < fingers; i++) {
-		x = (uint32_t)b[4 * i] << 8 | b[4 * i + 1];
-		y = (uint32_t)b[4 * i + 2] << 8 | b[4 * i + 3];
-		if (x > X_MAX || y > Y_MAX) {
+	/*
+	 * The count says how many fingers there are, not which slots they are in. Samsung's driver ignores the count
+	 * for placement: it reads every slot (himax_parse_report_points) and a slot whose point is in range is a
+	 * finger in that slot. Keeping the slot number is what stops the second finger's tap looking like the first
+	 * finger moving across the glass when the first finger lifts and the packed slots shift down. Use all slots
+	 * when the in-range slots are exactly the count the chip claims; otherwise fall back to the packed slots, so
+	 * a bus with nothing on it cannot invent a finger at 0,0.
+	 */
+	bool all_slots = false;
+	uint32_t limit = fingers;
+	if (fingers > 0) {
+		uint32_t valid = 0;
+		for (uint32_t s = 0; s < FINGERS; s++) {
+			uint32_t sx = (uint32_t)b[4 * s] << 8 | b[4 * s + 1];
+			uint32_t sy = (uint32_t)b[4 * s + 2] << 8 | b[4 * s + 3];
+			if (swap_xy) { uint32_t tmp = sx; sx = sy; sy = tmp; }
+			if (plausible(sx, swap_xy ? raw_y_min : raw_x_min, swap_xy ? raw_y_max : raw_x_max) &&
+			    plausible(sy, swap_xy ? raw_x_min : raw_y_min, swap_xy ? raw_x_max : raw_y_max)) {
+				valid++;
+			}
+		}
+		all_slots = valid == fingers;
+		if (all_slots) {
+			limit = FINGERS;
+		}
+	}
+	/*
+	 * One torn coordinate spoils the sample, not the finger: with no sample the finger stays where it was, and only a
+	 * finger that is missing from three samples in a row is lifted (a single torn frame used to lift it and drop it
+	 * again, which is what a jump or a dead tap looked like).
+	 */
+	for (uint32_t i = 0; i < limit; i++) {
+		rx = (uint32_t)b[4 * i] << 8 | b[4 * i + 1];
+		ry = (uint32_t)b[4 * i + 2] << 8 | b[4 * i + 3];
+		if (swap_xy) {
+			uint32_t t = rx;
+
+			rx = ry;
+			ry = t;
+		}
+		if (!plausible(rx, swap_xy ? raw_y_min : raw_x_min, swap_xy ? raw_y_max : raw_x_max) ||
+		    !plausible(ry, swap_xy ? raw_x_min : raw_y_min, swap_xy ? raw_x_max : raw_y_max)) {
+			torn++;
 			continue;
+		}
+		raw_seen_x_min = rx < raw_seen_x_min ? rx : raw_seen_x_min;
+		raw_seen_x_max = rx > raw_seen_x_max ? rx : raw_seen_x_max;
+		raw_seen_y_min = ry < raw_seen_y_min ? ry : raw_seen_y_min;
+		raw_seen_y_max = ry > raw_seen_y_max ? ry : raw_seen_y_max;
+		x = calibrate(rx, swap_xy ? raw_y_min : raw_x_min, swap_xy ? raw_y_max : raw_x_max, x_max);
+		y = calibrate(ry, swap_xy ? raw_x_min : raw_y_min, swap_xy ? raw_x_max : raw_y_max, y_max);
+		if (flip_x) {
+			x = x_max - x;
+		}
+		if (flip_y) {
+			y = y_max - y;
 		}
 		mask |= 1u << i;
-		x = x * 65535 / X_MAX;
-		y = y * 65535 / Y_MAX;
-		if ((down_mask & (1u << i)) && x == last_x[i] && y == last_y[i]) {
-			continue;
+		gone[i] = 0;
+		/* pending is cleared only when a move is accepted (below): clearing it here made the hold-back need
+		 * two agreeing samples in a row within one sample, so a real fast flick never got through. */
+		if (log_samples && says++ < 2000) {
+			say("hx83102: raw %u,%u -> %u,%u of %u,%u\n", rx, ry, x, y, x_max, y_max);
 		}
+		x = x * 65535 / (x_max ? x_max : 1);
+		y = y * 65535 / (y_max ? y_max : 1);
+		if (down_mask & (1u << i)) {
+			/* deadband is in the panel's pixels; the queue's units are 0..65535 */
+			uint32_t band_x = deadband * 65535 / (x_max ? x_max : 1) + 1;
+			uint32_t band_y = deadband * 65535 / (y_max ? y_max : 1) + 1;
+			uint32_t dx = x > last_x[i] ? x - last_x[i] : last_x[i] - x;
+			uint32_t dy = y > last_y[i] ? y - last_y[i] : last_y[i] - y;
+
+			if (dx < band_x && dy < band_y) {
+				continue;        /* the hand's own tremor: not a swipe */
+			}
+		}
+		/*
+		 * A finger cannot cross the glass between two samples. A move further than max_jump pixels in one sample is a
+		 * torn read; it is held back, and only a second sample that agrees with it is let through (a real fast flick).
+		 */
+		if ((down_mask & (1u << i)) && max_jump) {
+			uint32_t jump_x = max_jump * 65535 / (x_max ? x_max : 1) + 1;
+			uint32_t jump_y = max_jump * 65535 / (y_max ? y_max : 1) + 1;
+			uint32_t dx = x > last_x[i] ? x - last_x[i] : last_x[i] - x;
+			uint32_t dy = y > last_y[i] ? y - last_y[i] : last_y[i] - y;
+
+			if (dx > jump_x || dy > jump_y) {
+				uint32_t back_x = x > pending_x[i] ? x - pending_x[i] : pending_x[i] - x;
+				uint32_t back_y = y > pending_y[i] ? y - pending_y[i] : pending_y[i] - y;
+
+				if (!pending[i] || back_x > jump_x || back_y > jump_y) {
+					pending[i] = true;
+					pending_x[i] = x;
+					pending_y[i] = y;
+					if (jumps++ < 20) {
+						say("hx83102: finger %u held back: %u,%u is too far from %u,%u\n", i, x, y, last_x[i], last_y[i]);
+					}
+					continue;
+				}
+			}
+		}
+		pending[i] = false;
 		last_x[i] = x;
 		last_y[i] = y;
-		hakios_touch_post((down_mask & (1u << i)) ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, i, last_x[i], last_y[i]);
+		hakios_touch_post_at((down_mask & (1u << i)) ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, i, last_x[i], last_y[i],
+		    when);
 		if (!(down_mask & (1u << i))) {
-			say("hx83102: finger %u down at %u,%u (of %u)\n", i, x * X_MAX / 65535, y * Y_MAX / 65535, fingers);
+			say("hx83102: finger %u down at %u,%u (of %u)\n", i, x, y, fingers);
 		}
 	}
 	for (uint32_t i = 0; i < FINGERS; i++) {
-		if ((down_mask & (1u << i)) && !(mask & (1u << i))) {
-			hakios_touch_post(HAKIOS_TOUCH_UP, i, last_x[i], last_y[i]);
-			say("hx83102: finger %u up at %u,%u\n", i, last_x[i] * X_MAX / 65535, last_y[i] * Y_MAX / 65535);
+		if (!(down_mask & (1u << i)) || (mask & (1u << i))) {
+			continue;
 		}
+		if (++gone[i] < 3) {
+			mask |= 1u << i;        /* still down until three samples in a row miss it */
+			continue;
+		}
+		hakios_touch_post_at(HAKIOS_TOUCH_UP, i, last_x[i], last_y[i], when);
+		say("hx83102: finger %u up at %u,%u\n", i, last_x[i] * x_max / 65535, last_y[i] * y_max / 65535);
 	}
 	down_mask = mask;
 }
@@ -392,6 +548,40 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
 	if (!PE_parse_boot_argn("hx83102_steps", &steps, sizeof(steps))) {
 		steps = 4;
 	}
+	(void)PE_parse_boot_argn("hx_x_min", &raw_x_min, sizeof(raw_x_min));
+	(void)PE_parse_boot_argn("hx_x_max", &raw_x_max, sizeof(raw_x_max));
+	(void)PE_parse_boot_argn("hx_y_min", &raw_y_min, sizeof(raw_y_min));
+	(void)PE_parse_boot_argn("hx_y_max", &raw_y_max, sizeof(raw_y_max));
+	(void)PE_parse_boot_argn("hx_swap", &swap_xy, sizeof(swap_xy));
+	(void)PE_parse_boot_argn("hx_flip_x", &flip_x, sizeof(flip_x));
+	(void)PE_parse_boot_argn("hx_flip_y", &flip_y, sizeof(flip_y));
+	(void)PE_parse_boot_argn("hx83102_log", &log_samples, sizeof(log_samples));
+	(void)PE_parse_boot_argn("hx_deadband", &deadband, sizeof(deadband));
+	(void)PE_parse_boot_argn("hx_max_jump", &max_jump, sizeof(max_jump));
+	if (PE_parse_boot_argn("hx83102_poll_us", &poll_us, sizeof(poll_us)) && (poll_us < 500 || poll_us > 20000)) {
+		poll_us = POLL_MS * 1000;
+	}
+	/*
+	 * The screen is the panel, 1200 x 2000 (what S-Boot scans out and what the iOS side is told with the same two
+	 * arguments). The picture covers the whole glass, so the touch covers the whole picture: one set of numbers, not
+	 * a screen of one size and a touch area of another.
+	 */
+	{
+		uint32_t fb = 0;
+
+		if (PE_parse_boot_argn("fbwidth", &fb, sizeof(fb)) && fb >= 240 && fb <= 4096) {
+			screen_w = fb;
+		}
+		if (PE_parse_boot_argn("fbheight", &fb, sizeof(fb)) && fb >= 240 && fb <= 4096) {
+			screen_h = fb;
+		}
+	}
+	x_max = screen_w - 1;
+	y_max = screen_h - 1;
+	say("hx83102: the screen is %u x %u pixels and the touch fills it; a sample every %u us, a move at %u pixels; raw\n",
+	    screen_w, screen_h, poll_us, deadband);
+	say("hx83102: range x %u..%u, y %u..%u%s%s%s\n", raw_x_min, raw_x_max, raw_y_min, raw_y_max,
+	    swap_xy ? ", axes swapped" : "", flip_x ? ", x mirrored" : "", flip_y ? ", y mirrored" : "");
 	say("hx83102: step 1: map SPI6 %#lx, its USI at %#lx, the pins at %#lx, the GPIO at %#lx\n", bus.regs_pa,
 	    bus.usi_mode_pa, bus.pins_pa, EXYNOS_GPIO_ALIVE_PA);
 	if (!hakios_exynos_spi_map(&bus, say)) {
@@ -438,20 +628,34 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
 		goto out;
 	}
 
-	say("hx83102: step 4: reading the report every %u ms; a tap should say finger down\n", POLL_MS);
-	for (;;) {
-		bool low = (rd(gpa0, BANK_DAT) & (1u << IRQ_PIN)) == 0;
+	say("hx83102: step 4: the report is read when the chip says it has one (IRQ low) and at least every %u us\n",
+	    POLL_MS * 1000);
+	{
+		uint64_t last_read = 0, slow;
 
-		/*
-		 * Read the event stack on the poll, not only when the IRQ line is low: the line is a level that this board's
-		 * pin controller has shown stuck high, and a report read is cheap. On the tablet a tap was still reported.
-		 */
-		report();
-		if (++seen % (60 * 1000 / POLL_MS) == 0) {
-			say("hx83102: a minute: %llu looks, %llu reports, %llu errors, IRQ %s\n", frames, reports, errors,
-			    low ? "low" : "high");
+		nanoseconds_to_absolutetime((uint64_t)POLL_MS * NSEC_PER_MSEC, &slow);
+		for (;;) {
+			bool low = (rd(gpa0, BANK_DAT) & (1u << IRQ_PIN)) == 0;
+			uint64_t now = mach_absolute_time();
+
+			/*
+			 * Read when the chip raises its IRQ, and otherwise at least every POLL_MS: the chip rewrites its report on
+			 * each scan (about 120 times a second) and a read that overlaps a write is torn. The IRQ line is a level
+			 * that this board's pin controller has also shown stuck high, so the slower look stays as the fallback that
+			 * keeps a tap working.
+			 */
+			if (low || last_read == 0 || now - last_read >= slow) {
+				report();
+				last_read = now;
+			}
+			if (++seen % (60 * 1000 * 1000 / poll_us) == 0) {
+				say("hx83102: a minute: %llu looks, %llu reports, %llu errors, %llu torn, %llu held back, IRQ %s; seen x %u..%u, y %u..%u\n",
+				    frames, reports, errors, torn, jumps, low ? "low" : "high",
+				    raw_seen_x_min == 0xffff ? 0 : raw_seen_x_min, raw_seen_x_max, raw_seen_y_min == 0xffff ? 0 : raw_seen_y_min,
+				    raw_seen_y_max);
+			}
+			delay_for_interval(poll_us, NSEC_PER_USEC);
 		}
-		sleep_ms(POLL_MS);
 	}
 out:
 	say("hx83102: stopping here (hx83102_steps=%u)\n", steps);

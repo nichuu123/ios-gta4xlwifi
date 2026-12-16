@@ -24,6 +24,12 @@ ap.add_argument('--no-version', action='store_true', help='no kernel.ver entry')
 ap.add_argument('items', nargs='*')
 args = ap.parse_args()
 
+items = [item.split('=', 1)[0] for item in args.items]
+# A command line with rd= sends the kernel to a memory root device; without a ramdisk entry it panics (10 December:
+# `rd=md0` and no ramdisk gave `IOFindBSDRoot: specified root memory device, md0, has not been configured`, 38 s in).
+if 'rd=' in args.cmdline and 'ramdisk' not in items:
+    raise SystemExit('mkpayload.py: the command line has rd= but no ramdisk=FILE: the kernel would find no root')
+
 body = b''
 def add(name, data):
     global body

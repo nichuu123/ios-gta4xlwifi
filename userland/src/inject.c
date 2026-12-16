@@ -1120,6 +1120,28 @@ wsvt_hook_init(const char *class_name, const char *selector, IMP replacement, IM
 	say("hakios: wsvt: -[%s %s] wrapped\n", class_name, selector);
 }
 
+/* wsvt: the class's own selectors, so that one this cache implements can be chosen to catch the object */
+static void
+wsvt_list_methods(const char *name)
+{
+	Class cls = objc_getClass(name);
+	Method *list;
+	unsigned count = 0, i;
+
+	if (cls == Nil) {
+		say("hakios: wsvt: no %s to list\n", name);
+		return;
+	}
+	list = class_copyMethodList(cls, &count);
+	say("hakios: wsvt: %s has %u own methods\n", name, count);
+	for (i = 0; list != NULL && i < count && i < 60; i++) {
+		say("hakios: wsvt:   %s -%s\n", name, sel_getName(method_getName(list[i])));
+	}
+	if (list != NULL) {
+		free(list);
+	}
+}
+
 static void
 watch_window_server_vptrs(void)
 {
@@ -1130,6 +1152,8 @@ watch_window_server_vptrs(void)
 	    &orig_display_inits[1]);
 	wsvt_hook_init("EAGLServer", "init", (IMP)my_eagl_init, &orig_display_inits[2]);
 	say("hakios: wsvt: hooks on the inits are in place\n");
+	wsvt_list_methods("CAWindowServerDisplay");
+	wsvt_list_methods("CAWindowServer");
 }
 
 static void
@@ -1250,7 +1274,9 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
 #define HID_USAGE_MENU                  0x40    /* the home button */
 #define HID_USAGE_VOLUME_UP             0xe9
 #define HID_USAGE_VOLUME_DOWN           0xea
+#define DIGITIZER_PEN                   1       /* kIOHIDDigitizerTransducerTypeStylus */
 #define DIGITIZER_HAND                  3       /* kIOHIDDigitizerTransducerTypeHand */
+#define PEN_FINGER                      0x10    /* the S-Pen's record: finger 16 (drivers/input/touch/hakios.epen_w90xx.c) */
 #define DIGITIZER_RANGE                 0x1     /* event mask: what has changed */
 #define DIGITIZER_TOUCH                 0x2
 #define DIGITIZER_POSITION              0x4
@@ -1533,7 +1559,8 @@ send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 	uint32_t change = t->type == HAKIOS_TOUCH_MOVE ? DIGITIZER_POSITION : DIGITIZER_RANGE | DIGITIZER_TOUCH;
 	IOHIDEventRef hand, finger;
 	bool any = false;
-	unsigned f = t->finger;
+	bool pen = (t->finger & PEN_FINGER) != 0;
+	unsigned f = t->finger & 0x0f;
 
 	if (f >= MAX_FINGERS || (t->type != HAKIOS_TOUCH_DOWN && !fingers[f].touching)) {
 		return;
@@ -1549,8 +1576,8 @@ send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 		any |= fingers[i].touching;
 	}
 
-	hand = IOHIDEventCreateDigitizerEvent(NULL, t->time, DIGITIZER_HAND, 0, 0, change & ~DIGITIZER_RANGE, 0, fingers[f].x,
-	    fingers[f].y, 0, 0, 0, 0, any, any, 0);
+	hand = IOHIDEventCreateDigitizerEvent(NULL, t->time, pen ? DIGITIZER_PEN : DIGITIZER_HAND, 0, 0,
+	    change & ~DIGITIZER_RANGE, 0, fingers[f].x, fingers[f].y, 0, 0, 0, 0, any, any, 0);
 	IOHIDEventSetIntegerValue(hand, FIELD_DIGITIZER_DISPLAY_INTEGRATED, 1);
 	IOHIDEventSetIntegerValue(hand, FIELD_IS_BUILT_IN, 1);
 	for (unsigned i = 0; i < MAX_FINGERS; i++) {

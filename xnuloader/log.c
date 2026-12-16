@@ -109,6 +109,12 @@ compose_logs(const char *klog, uint64_t klog_len)
 
 /* 1: the last raw write went through -- the log is on the storage, so a console echo can be cut to its head */
 static int raw_log_saved;
+/*
+ * What the last raw write did, kept for raw_log_report(): when the write is lost, the screen is the only place left
+ * that can say why, and its last line stays there.
+ */
+static const char *raw_log_why = "not written this run";
+static uint64_t raw_log_len, raw_log_ws, raw_log_fs, raw_log_rs;
 
 static void
 raw_save_log(void)
@@ -116,13 +122,15 @@ raw_save_log(void)
 	static const char16 part[] = u"userdata";
 	static uint8_t buf[RAW_LOG_SIZE] __attribute__((aligned(0x2000)));
 	efi_block_io *bio = find_partition(part);
-	uint64_t bs, len, n, blocks;
+	uint64_t bs, len, n;
 
 	if (bio == NULL) {
+		raw_log_why = "no userdata BlockIo";
 		print("raw log: no userdata BlockIo\n");
 		return;
 	}
 	if (bio->media == NULL || staged_len == 0) {
+		raw_log_why = "no media, or an empty log";
 		print("raw log: no media (%x) or no log (%x)\n", (uint64_t)(uintptr_t)bio->media, staged_len);
 		return;
 	}
@@ -130,6 +138,7 @@ raw_save_log(void)
 	len = staged_len < RAW_LOG_SIZE - 16 ? staged_len : RAW_LOG_SIZE - 16;
 	if (bs == 0 || RAW_LOG_OFFSET + RAW_LOG_SIZE > (bio->media->last_block + 1) * bs ||
 	    RAW_LOG_OFFSET % bs != 0 || RAW_LOG_SIZE % bs != 0) {
+		raw_log_why = "the layout was refused";
 		print("raw log: layout refused (block %x, last %x)\n", bs, bio->media->last_block);
 		return;
 	}
@@ -138,12 +147,42 @@ raw_save_log(void)
 	n = len;
 	memcpy(buf + 8, &n, 4);
 	memcpy(buf + 16, staged_data, len);
-	/* only the blocks the log needs: a write during a run must not hold the storage for a megabyte of nothing */
-	blocks = (16 + len + bs - 1) / bs;
-	efi_status ws = bio->write_blocks(bio, bio->media->media_id, RAW_LOG_OFFSET / bs, blocks, buf);
+	/*
+	 * The whole 1 MiB region, not just the blocks the log needs: a partial-block write of the log was accepted and
+	 * then lost on this board (esp-216 left the region empty), and a full-megabyte write is what every earlier run
+	 * took. One megabyte is a few milliseconds of the storage, which the 10 s interval leaves plenty of room for.
+	 */
+	efi_status ws = bio->write_blocks(bio, bio->media->media_id, RAW_LOG_OFFSET / bs, RAW_LOG_SIZE / bs, buf);
 	efi_status fs = bio->flush_blocks(bio);
-	raw_log_saved = !EFI_ERROR(ws);
-	print("raw log: wrote %d bytes at %d MiB (%x, flush %x)\n", len, (uint64_t)(RAW_LOG_OFFSET >> 20), ws, fs);
+	/*
+	 * Read the first block back: a write the firmware reports as done and then drops must not look like a saved log,
+	 * because the console then sends the reader to a slot that has nothing in it.
+	 */
+	static uint8_t back[4096] __attribute__((aligned(0x2000)));
+	efi_status rs = 1;
+	int same = 0;
+
+	if (!EFI_ERROR(ws) && bs <= sizeof(back)) {
+		rs = bio->read_blocks(bio, bio->media->media_id, RAW_LOG_OFFSET / bs, 1, back);
+		flush_dcache((uint64_t)(uintptr_t)back, (uint64_t)(uintptr_t)back + bs);
+		same = !EFI_ERROR(rs) && *(uint64_t *)back == RAW_LOG_MAGIC;
+	}
+	raw_log_saved = !EFI_ERROR(ws) && same;
+	raw_log_len = len;
+	raw_log_ws = ws;
+	raw_log_fs = fs;
+	raw_log_rs = rs;
+	raw_log_why = EFI_ERROR(ws) ? "the write failed" : same ? "wrote and read back the same" : "wrote, read back DIFFERENT";
+	print("raw log: wrote %d bytes at %d MiB (%x, flush %x), read back %s (%x)\n", len,
+	    (uint64_t)(RAW_LOG_OFFSET >> 20), ws, fs, EFI_ERROR(ws) ? "not tried" : same ? "the same" : "DIFFERENT", rs);
+}
+
+/* The last raw write's outcome as one line, printed where it stays on the screen: after the echo's end */
+static void
+raw_log_report(void)
+{
+	print("\nraw log: %s (len %d, write %x, flush %x, read %x); %s\n", raw_log_why, raw_log_len, raw_log_ws,
+	    raw_log_fs, raw_log_rs, raw_log_saved ? "saved" : "NOT saved");
 }
 
 static int hc_list_is_uefis(void);
@@ -293,6 +332,7 @@ echo_kernel_log(const char *klog, uint64_t klog_len)
 		wdt_pet();
 	}
 	print("\n== END OF LOG ==\n");
+	raw_log_report();
 }
 
 /*

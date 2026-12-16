@@ -154,15 +154,16 @@ static bool wifi_recovering, wifi_transport_fault, svc_attached;
 static bool wifi_begun;
 static uint32_t svc_trace;                      /* a51wifi_trace=1: a line for each signal the service sends */
 /*
- * a51wifi_aux=N: which shared-memory rings the service loop drains (bit 0 the HIP to-AP ring, 1 the 0x1000 aux ring,
- * 2 the 0x3000 aux ring, 3 the firmware's log ring at 0x5000).
+ * The firmware's own streams must be drained, or they fill and the firmware panics. Samsung's host does this with
+ * threads (mxlog_transport.c reads the log stream word by word; mxmgmt_transport.c consumes every management
+ * message and signals the read bit). On the tablet 166c ran with none of them drained and the firmware panicked
+ * at 58 s (validated R4 panic record, HIP queues equal, tx 0 rx 0): the log ring (4096 4-byte packets) had taken
+ * 165 words before step 5 even started, so it fills in well under a minute. The service loop now always drains the
+ * log ring and the management to-AP ring.
  *
- * All four are off by default, and the reason is on the tablet: a51wifi=8 with all four drains on asserted the S620
- * firmware about 30 s after the service started (tx 0 rx 0, only MLME-ADD-VIF.req ever sent); with only the log ring
- * on (a51wifi_aux=8) it asserted the same way; with the log ring off and the other three on (a51wifi_aux=7) it
- * asserted again; with none of them (a51wifi_aux=0) it ran for minutes with the service loop going. So 0x0 is the only
- * set that has kept it alive, and each of the other three is next to try alone. The interrupts are still cleared with
- * INTCR0 every pass, which every run that lived did.
+ * a51wifi_aux=N still gates the two gdb rings only (bit 1 the 0x1000 ring, bit 2 the 0x3000 ring; bits 0 and 3 are
+ * the rings that are now always drained, kept for the old values' sake). The interrupts are still cleared with
+ * INTCR0 every pass.
  */
 static uint32_t wifi_aux_mask;
 static unsigned wifi_restarts;
@@ -1150,7 +1151,24 @@ wifi_conf(char *ssid, size_t ssid_size, char *psk, size_t psk_size, uint8_t pmk[
 	*open = false;
 	bool security_valid = true;
 	if (text == NULL) {
-		return false;
+		/*
+		 * No fw/wifi.conf in the image: boot-args wifi_ssid= and wifi_psk= (or wifi_open=1 for an open
+		 * network), the same names the brcmfmac driver accepts. The passphrase is never logged.
+		 */
+		if (!PE_parse_boot_arg_str("wifi_ssid", ssid, ssid_size)) {
+			return false;
+		}
+		if (PE_parse_boot_arg_str("wifi_psk", psk, psk_size)) {
+			*open = false;
+		} else {
+			uint32_t open_arg = 0;
+			if (!PE_parse_boot_argn("wifi_open", &open_arg, sizeof(open_arg)) || open_arg == 0) {
+				psk[0] = 0;
+				return false;
+			}
+			*open = true;
+		}
+		return ssid[0] != 0 && (*open ? psk[0] == 0 : psk[0] != 0);
 	}
 	for (uint64_t i = 0; i < length;) {
 		uint64_t end = i;
@@ -1999,6 +2017,11 @@ svc_take(const uint8_t *sig, uint32_t sig_length, const uint8_t *data, uint32_t 
 
 /* Retain a small binary log tail for a failure dump; do not print firmware log payloads live. */
 static uint32_t wifi_log_tail[64], wifi_log_words;
+/* 169: per-ring packet counts and the last read/write indices seen, said in the minute report. 168 proved
+ * draining every ring every pass did not stop the ~58 s firmware panic (tx 0 rx 0, HIP queues equal), so
+ * the ring that fills is named here instead of guessed. */
+static uint64_t wifi_drained[4];
+static uint32_t wifi_last_r[4], wifi_last_w[4];
 
 static void
 wifi_aux_drain(vm_offset_t mbox, uint32_t ring, uint32_t index, uint32_t count, uint32_t size, unsigned bit, bool logs)
@@ -2006,7 +2029,19 @@ wifi_aux_drain(vm_offset_t mbox, uint32_t ring, uint32_t index, uint32_t count, 
 	vm_offset_t mx = wlbt_memory + mx_heap;
 	cache_out(mx + index, 128);
 	uint32_t r = rd(mx + index), w = rd(mx + index + 64);
+	/* 171: the index words are written by the firmware in its own mifram (WLBT is not CPU-cache coherent),
+	 * and our stores need the DCZID barrier (cache_out zeroes a full cache line on ARM, so a stored
+	 * index must stay within the line we kept clean: the 64-byte lines are separate for r/w and a
+	 * 4-byte store lands in the same line as its clean). No data words are read here, so no count. */
+	int slot = ring == 0x5000 ? 0 : ring == MX_TOAP_RING ? 1 : ring == 0x1000 ? 2 : 3;
 	if (r >= count || w >= count) { wifi_transport_fault = true; return; }
+	wifi_last_r[slot] = r; wifi_last_w[slot] = w;
+	if (r == w) {
+		/* Empty. Still signal the read pointer so the firmware can see it (Samsung's mif_stream_read does
+		 * this on every read, empty or not: irq_bit_set writes INTGR1). This keeps our empty polls visible. */
+		wr(mbox + MBOX_INTGR1, 1u << bit);
+		return;
+	}
 	for (unsigned budget = 0; r != w && budget < count; budget++) {
 		vm_offset_t packet = mx + ring + r * size;
 		cache_out(packet, size);
@@ -2017,29 +2052,29 @@ wifi_aux_drain(vm_offset_t mbox, uint32_t ring, uint32_t index, uint32_t count, 
 			if (p[0] == 0 && p[1] == 9) { wifi_transport_fault = true; } /* MM_SYSERR_IND */
 		}
 		r = (r + 1) % count;
+		wifi_drained[slot]++;
+		w = rd(mx + index + 64);   /* the firmware may have written more while we drained */
 	}
 	if (r != rd(mx + index)) {
 		w32(mx + index, r);
-		cache_out(mx + index, 4);
-		wr(mbox + MBOX_INTGR1, 1u << bit);
 	}
+	wr(mbox + MBOX_INTGR1, 1u << bit);
 }
 
+/* The log ring holds 4096 words and the firmware writes it from the first second; the management ring holds only
+ * 4 packets. Both are drained on every pass, and the read index is signalled at once (mif_stream_read). */
 static void
 wifi_aux_service(vm_offset_t mbox)
 {
-	if (wifi_aux_mask & 1) {
-		wifi_aux_drain(mbox, MX_TOAP_RING, MX_TOAP_RIDX, MX_PACKETS, MX_PACKET_SIZE, 1, false);
-	}
-	if (wifi_aux_mask & 2) {
-		wifi_aux_drain(mbox, 0x1000, 0x1800, 512, 4, 3, false);
-	}
-	if (wifi_aux_mask & 4) {
-		wifi_aux_drain(mbox, 0x3000, 0x3800, 512, 4, 1, false);
-	}
-	if (wifi_aux_mask & 8) {
-		wifi_aux_drain(mbox, 0x5000, 0x9000, 4096, 4, 4, true);
-	}
+	/* 168: drain every to-AP ring on every pass, whatever a51wifi_aux said. 167 still panicked at ~58 s
+	 * with tx 0 rx 0 and HIP queues equal: the log ring (4096 words) cannot fill that fast (~165 words
+	 * before step 5), so the undrained gdb R4 ring (512 packets, the firmware's trace) is the one that
+	 * fills and trips the firmware. Samsung drains it with its gdb thread even with no debugger attached.
+	 * wifi_aux_mask is kept only so old boot-args parse; it no longer gates anything. */
+	wifi_aux_drain(mbox, 0x5000, 0x9000, 4096, 4, 4, true);                       /* the firmware's log */
+	wifi_aux_drain(mbox, MX_TOAP_RING, MX_TOAP_RIDX, MX_PACKETS, MX_PACKET_SIZE, 1, false);   /* management, to AP */
+	wifi_aux_drain(mbox, 0x1000, 0x1800, 512, 4, 3, false);                       /* gdb R4, to AP */
+	wifi_aux_drain(mbox, 0x3000, 0x3800, 512, 4, 1, false);                       /* gdb M4, to AP */
 }
 
 /* Samsung fw_panic_record.c: version 2, byte length, XOR checksum seeded a5a5a5a5.
@@ -2143,6 +2178,10 @@ wifi_fault(vm_offset_t mbox, const char *reason)
 	a51wpa_forget();
 	svc_event("radio recovery: %s; attempt %u/3, tx %llu rx %llu mailbox %x", reason,
 	    wifi_restarts + 1, svc.sent, svc.received, rd(mbox + MBOX_INTSR0));
+	/* 170: the ring counters, said here because the panic at ~57 s beats the 60 s service report */
+	wifi_report("a51wifi: rings at fault: log %llu (%u/%u) mgmt %llu (%u/%u) gdbR4 %llu (%u/%u) gdbM4 %llu (%u/%u); aux_mask %u\n",
+	    wifi_drained[0], wifi_last_r[0], wifi_last_w[0], wifi_drained[1], wifi_last_r[1], wifi_last_w[1],
+	    wifi_drained[2], wifi_last_r[2], wifi_last_w[2], wifi_drained[3], wifi_last_r[3], wifi_last_w[3], wifi_aux_mask);
 	wifi_trace_fault();
 	wifi_dump[0] = 0;
 	if (runtime_panic_offset && runtime_panic_offset <= WLBT_MEMORY - 1024) {
@@ -2281,6 +2320,7 @@ svc_run(vm_offset_t mbox)
 			    *(volatile uint8_t *)(sb + 64), *(volatile uint8_t *)(sb + 65), *(volatile uint8_t *)(sb + 66),
 			    *(volatile uint8_t *)(sb + 67), *(volatile uint8_t *)(sb + 68), *(volatile uint8_t *)(sb + 69), busy_ctl, busy_dat,
 			    svc_events[0] ? svc_events : "none");
+			wifi_report("a51wifi: rings drained log %llu (%u/%u) mgmt %llu (%u/%u) gdbR4 %llu (%u/%u) gdbM4 %llu (%u/%u); aux_mask %u\n", wifi_drained[0], wifi_last_r[0], wifi_last_w[0], wifi_drained[1], wifi_last_r[1], wifi_last_w[1], wifi_drained[2], wifi_last_r[2], wifi_last_w[2], wifi_drained[3], wifi_last_r[3], wifi_last_w[3], wifi_aux_mask);
 			wifi_report("a51wifi: service: phase %d; sent %llu frames (%llu bytes, %llu dropped; waited %u times: %u without a block, "
 			    "%u a full queue; data blocks busy now %u, at most %u), received %llu (%llu bytes, %llu A-MSDU subframes, %llu "
 			    "dropped); other signals: %s\n", svc.phase, svc.sent, svc.sent_bytes, svc.dropped_out, svc.waited, svc.no_block,
@@ -2328,6 +2368,7 @@ wifi_step5(vm_offset_t mbox)
 
 	/* the to-host control queue, for 3 s: every signal logged and its block handed back */
 	for (int ms = 0; ms <= 3000 && !cfm; ms += 10) {
+		wifi_aux_service(mbox);
 		cache_out(h + HIP_SCOREBOARD, 128);
 		uint8_t r = *(volatile uint8_t *)(h + HIP_SCOREBOARD + Q_TH_CTRL);
 		uint8_t fw_w = *(volatile uint8_t *)(h + HIP_SCOREBOARD + 64 + Q_TH_CTRL);

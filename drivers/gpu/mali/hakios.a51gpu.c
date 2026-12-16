@@ -1456,9 +1456,15 @@ acpm_channel_read(uint32_t index, struct acpm_channel *ch)
  * doorbell alone says a request is there and INTSR1 alone that the answer is. false: no room, or no answer in 100 ms.
  */
 static bool
-acpm_call(const struct acpm_channel *ch, uint32_t cmd[4])
+acpm_call(const struct acpm_channel *ch, uint32_t cmd[4], uint32_t wait_ms)
 {
 	bool single = ch->q_len == 1;
+	/*
+	 * Every channel says which mailbox it is rung on (framework.h struct channel_info's mbox_addr, the last word
+	 * but one of the channel). The APM's shards each have their own, and 0x11900000 is only the PMIC's: 11 December
+	 * 2026 the PMIC answered on it and no other channel ever read a request. Ring the channel's own.
+	 */
+	vm_offset_t mb = ch->mbox_addr >= 0x10000000u && ch->mbox_addr < 0x20000000u ? ch->mbox_addr : acpm_mbox;
 	uint32_t front = rd(acpm_sram + ch->rx_front), next = (front + 1) % ch->q_len, seq;
 
 	if (front >= ch->q_len || rd(acpm_sram + ch->rx_rear) >= ch->q_len) {
@@ -1469,8 +1475,8 @@ acpm_call(const struct acpm_channel *ch, uint32_t cmd[4])
 		a51_report("a51gpu: ACPM: channel %u's queue is full\n", ch->id);
 		return false;
 	}
-	if (rd(acpm_mbox + ACPM_INTSR1) & (1u << ch->id) && single) {
-		wr(acpm_mbox + ACPM_INTCR1, 1u << ch->id);      /* (an old answer nobody took) */
+	if (rd(mb + ACPM_INTSR1) & (1u << ch->id) && single) {
+		wr(mb + ACPM_INTCR1, 1u << ch->id);      /* (an old answer nobody took) */
 	}
 	seq = acpm_seq = acpm_seq % 63 + 1;
 	cmd[0] = (cmd[0] & ~(0x3fu << 16)) | seq << 16;
@@ -1479,28 +1485,33 @@ acpm_call(const struct acpm_channel *ch, uint32_t cmd[4])
 	}
 	__asm__ volatile ("dsb sy");
 	wr(acpm_sram + ch->rx_front, next);
-	wr(acpm_mbox + ACPM_INTGR0, (1u << ch->id) << 16);
+	wr(mb + ACPM_INTGR0, (1u << ch->id) << 16);
 	bool trace = acpm_seq <= 16 || cmd[2] == ACPM_FREQ_GET;
 	/* Retain first requests; periodic GETs are already only every 10s. */
 	if (trace) a51_report("a51gpu: ACPM request ch=%u seq=%u words=%08x/%08x/%08x/%08x\n",
 	    ch->id, seq, cmd[0], cmd[1], cmd[2], cmd[3]);
-	for (uint32_t i = 0; i < 100000; i++) {
+	/*
+	 * 2 s, not 100 ms: the firmware attaches a 5 KB plugin (loading it, its own tables) before it answers, and
+	 * Linux's ACPM waits far longer than 100 ms for a plugin's answer. The 11 December run gave up on
+	 * exynos9610_acpm_fvp.fw after 100 ms and left the G3D clock unraised.
+	 */
+	for (uint32_t i = 0; i < wait_ms * 1000; i++) {      /* delay(1) is a microsecond: wait_ms milliseconds */
 		if (single) {
-			if (!(rd(acpm_mbox + ACPM_INTSR1) & (1u << ch->id))) {
+			if (!(rd(mb + ACPM_INTSR1) & (1u << ch->id))) {
 				delay(1);
 				continue;
 			}
 			__asm__ volatile ("dmb sy" ::: "memory");
 			if (((rd(acpm_sram + ch->tx_base) >> 16) & 0x3f) != seq) {
 				a51_report("a51gpu: ACPM: stale single-slot answer ch=%u wanted seq=%u\n", ch->id, seq);
-				wr(acpm_mbox + ACPM_INTCR1, 1u << ch->id);
+				wr(mb + ACPM_INTCR1, 1u << ch->id);
 				delay(1);
 				continue;
 			}
 			for (uint32_t w = 0; w < 4; w++) {
 				cmd[w] = rd(acpm_sram + ch->tx_base + w * 4);
 			}
-			wr(acpm_mbox + ACPM_INTCR1, 1u << ch->id);
+			wr(mb + ACPM_INTCR1, 1u << ch->id);
 			if (trace) a51_report("a51gpu: ACPM reply ch=%u seq=%u words=%08x/%08x/%08x/%08x\n",
 			    ch->id, seq, cmd[0], cmd[1], cmd[2], cmd[3]);
 			return true;
@@ -1528,7 +1539,7 @@ acpm_call(const struct acpm_channel *ch, uint32_t cmd[4])
 			rear = (rear + 1) % ch->q_len;
 			wr(acpm_sram + ch->tx_rear, rear);
 			if (rear == rd(acpm_sram + ch->tx_front)) {
-				wr(acpm_mbox + ACPM_INTCR1, 1u << ch->id);
+				wr(mb + ACPM_INTCR1, 1u << ch->id);
 			}
 			if (trace) a51_report("a51gpu: ACPM reply ch=%u seq=%u words=%08x/%08x/%08x/%08x\n",
 			    ch->id, seq, cmd[0], cmd[1], cmd[2], cmd[3]);
@@ -1536,8 +1547,9 @@ acpm_call(const struct acpm_channel *ch, uint32_t cmd[4])
 		}
 		delay(1);
 	}
-	a51_report("a51gpu: ACPM: no answer on channel %u in 100 ms (INTSR1 %x, tx rear %u front %u)\n", ch->id,
-	    rd(acpm_mbox + ACPM_INTSR1), rd(acpm_sram + ch->tx_rear), rd(acpm_sram + ch->tx_front));
+	a51_report("a51gpu: ACPM: no answer on channel %u (mailbox %x) in %u ms (INTSR1 %x, our queue read %u of %u, its answers %u of %u)\n",
+	    ch->id, (uint32_t)mb, wait_ms, rd(mb + ACPM_INTSR1), rd(acpm_sram + ch->rx_rear), rd(acpm_sram + ch->rx_front),
+	    rd(acpm_sram + ch->tx_rear), rd(acpm_sram + ch->tx_front));
 	return false;
 }
 
@@ -1608,12 +1620,17 @@ static bool
 a51_clock_set(const struct acpm_channel *dvfs, uint32_t domain, uint32_t rate)
 {
 	uint32_t cmd[4] = { domain, rate, ACPM_FREQ_REQ, 0 };
-	bool acknowledged = acpm_call(dvfs, cmd);
+	bool acknowledged = acpm_call(dvfs, cmd, 2000);
 	IOSleep(10);
 	uint32_t observed = a51_clock_read(domain);
 	a51_report("a51gpu: clock request: domain %u requested %u observed %u kHz ack %u\n",
 	    domain, rate, observed, acknowledged);
-	return acknowledged && observed == rate;
+	/*
+	 * The clock's own registers decide, not the answer. Linux sends the CPU, MIF and INT rate requests with
+	 * `response = false` (cal-if: acpm_dvfs.c, exynos_acpm_set_rate), so a firmware that raises the clock and
+	 * answers nothing is normal; the read-back above is the proof either way.
+	 */
+	return observed == rate;
 }
 
 /* A string of the APM's SRAM (a plugin's file name), copied out; "" when there is none. */
@@ -1661,9 +1678,45 @@ clock_thread(__unused void *parameter, __unused wait_result_t result)
 			wanted |= 1u << rd(p);
 		}
 	}
-	if (!acpm_channel_read(ACPM_FRAMEWORK_CHANNEL, &framework) || !acpm_channel_read(ACPM_DVFS_CHANNEL, &dvfs)) {
-		clock_said("the ACPM channels are not what was expected");
+	/*
+	 * The channel a plugin is attached on is the framework plugin's own: Samsung's acpm.c sends the attach to
+	 * the channel its acpm node names, and that node's channel is owned by `pid_framework` (word 4 of the
+	 * framework table, framework.h). Channel 4 was a guess; take the owner's channel, and say which.
+	 */
+	{
+		uint32_t pid_framework = rd(acpm_sram + ACPM_INITDATA + 4 * 4), found = 0xffffffff;
+		struct acpm_channel candidate;
+
+		for (uint32_t i = 0; i < 16; i++) {
+			if (acpm_channel_read(i, &candidate) && candidate.owner == pid_framework) {
+				found = candidate.id;
+				break;
+			}
+		}
+		a51_report("a51gpu: ACPM: the framework plugin is %u; its channel is %u%s\n", pid_framework,
+		    found != 0xffffffff ? found : ACPM_FRAMEWORK_CHANNEL, found != 0xffffffff ? "" : " (none owns it: 4 assumed)");
+		if (found != 0xffffffff) {
+			acpm_channel_read(found, &framework);
+		}
+	}
+	if (framework.q_len == 0 && !acpm_channel_read(ACPM_FRAMEWORK_CHANNEL, &framework)) {
+		clock_said("the ACPM framework channel is not what was expected");
 		return;
+	}
+	if (!acpm_channel_read(ACPM_DVFS_CHANNEL, &dvfs)) {
+		clock_said("the ACPM DVFS channel is not what was expected");
+		return;
+	}
+	/* every channel as the table has it: the id, the mailbox status register's field, the owner and the mailbox */
+	for (uint32_t i = 0; i < 8; i++) {
+		struct acpm_channel shown;
+
+		if (!acpm_channel_read(i, &shown)) {
+			continue;
+		}
+		a51_report("a51gpu: ACPM channel %u: id %u field %u owner %u type %u, %u x %u, mailbox %x, poll %u\n", i,
+		    shown.id, shown.field, shown.owner, shown.type, shown.q_len, shown.q_elem_size, shown.mbox_addr,
+		    shown.ap_poll);
 	}
 	clock_tree_ok = rd(acpm_cmu + PLL_CON0_PLL_G3D) != 0 ? 1 : 0;    /* the PLL answered: the block's clock tree is readable */
 	clock_said("step 1: plugins attached %x, to attach %x; GPU PLL con0 %x", attached, wanted, rd(acpm_cmu + PLL_CON0_PLL_G3D));
@@ -1699,11 +1752,37 @@ clock_thread(__unused void *parameter, __unused wait_result_t result)
 			    (uint32_t)file[off + 2] << 16 | (uint32_t)file[off + 3] << 24);
 		}
 		__asm__ volatile ("dsb sy");
-		cmd[0] = ACPM_ATTACH | id << 26;
-		cmd[1] = cmd[2] = cmd[3] = 0;
-		bool answered = acpm_call(&framework, cmd);
-		a51_report("a51gpu: ACPM: plugin %u (%s, %llu bytes at %x) %s (answer %x %x %x %x); attached now %u\n", id, name,
-		    size, base, answered ? "attached" : "NOT ANSWERED", cmd[0], cmd[1], cmd[2], cmd[3], rd(p + 32) & 0xff);
+		/*
+		 * The attach goes on the channel whose task loads plugins. The framework's own channel is the first try, but
+		 * on this tablet (11 December 2026) that channel never answered while the PMIC's did, so every other channel
+		 * that holds a queue is tried too, 400 ms each, and the one that answers is kept for the rest of the run.
+		 */
+		bool answered = false;
+		uint32_t tried[16], ntried = 0;
+		struct acpm_channel candidate;
+
+		tried[ntried++] = framework.id;
+		for (uint32_t k = 0; k < 16 && ntried < 16; k++) {
+			if (k != framework.id && acpm_channel_read(k, &candidate)) {
+				tried[ntried++] = k;
+			}
+		}
+		for (uint32_t k = 0; k < ntried && !answered; k++) {
+			struct acpm_channel attempt;
+
+			if (!acpm_channel_read(tried[k], &attempt)) {
+				continue;
+			}
+			cmd[0] = ACPM_ATTACH | id << 26;
+			cmd[1] = cmd[2] = cmd[3] = 0;
+			answered = acpm_call(&attempt, cmd, 400);
+			a51_report("a51gpu: ACPM: plugin %u (%s, %llu bytes at %x) on channel %u: %s (answer %x %x %x %x)\n", id,
+			    name, size, base, tried[k], answered ? "attached" : "no answer", cmd[0], cmd[1], cmd[2], cmd[3]);
+			if (answered) {
+				framework = attempt;
+			}
+		}
+		a51_report("a51gpu: ACPM: plugin %u (%s) attached now %u\n", id, name, rd(p + 32) & 0xff);
 		if (!answered || !(rd(p + 32) & 0xff)) {
 			clock_said("step 2: plugin %u (%s) not attached: answer or attached-state missing", id, name);
 			return;
@@ -1804,7 +1883,7 @@ clock_thread(__unused void *parameter, __unused wait_result_t result)
 			cmd[1] = bus_khz[d];
 			cmd[2] = ACPM_FREQ_REQ;
 			cmd[3] = 0;
-			bus_answered[d] = acpm_call(&dvfs, cmd);
+			bus_answered[d] = acpm_call(&dvfs, cmd, 2000);
 			bus_said[d] = bus_answered[d] ? bus_khz[d] : 0;
 		}
 	}
@@ -2061,6 +2140,107 @@ a51gpu_init(void)
 			a51_report("a51gpu: step 4 not taken: the GPU's clock was not raised, and reading a gated block stops this "
 			    "boot (a51gpu=4). a51gpu_regs=1 reads it anyway\n");
 			return;
+		}
+	}
+	/*
+	 * The G3D's clock gates and the three QCH gates in front of it, opened on request (a51gpu_gates=1) before the block
+	 * is read: a gated block hangs the CPU on the read, not on the gate's own register. Samsung's cmucal-sfr.c, G3D
+	 * block 0x11430000: CLK_CON_GAT_GOUT_BLK_G3D_UID_SYSREG_G3D 0x2040, ..._LHM_AXI_P_G3D 0x2028,
+	 * ..._LHS_AXI_G3DSFR 0x2030; CORE block 0x120f0000: QCH_CON_LHM_AXI_D_G3D_QCH 0x3130,
+	 * QCH_CON_LHS_AXI_P_G3D_QCH 0x317c, QCH_CON_PPCFW_G3D_QCH 0x31bc. Bit 0 is the gate (the same bit the APM's QCH
+	 * gates use: esp-191 read 0x3f0002 and wrote 0x3f0003).
+	 */
+	{
+		uint32_t gates = 0;
+
+		if (PE_parse_boot_argn("a51gpu_gates", &gates, sizeof(gates)) && gates) {
+			static const uint32_t g3d[] = { 0x2028, 0x2030, 0x2040 };
+			static const uint32_t qch[] = { 0x3130, 0x317c, 0x31bc };
+			vm_offset_t core = ml_io_map(0x120f0000UL, 0x8000);
+
+			a51_report("a51gpu: the G3D's gates as found: CMU_G3D +0x2028 %x, +0x2030 %x, +0x2040 %x; CORE %s, "
+			    "+0x3130 %x, +0x317c %x, +0x31bc %x\n", rd(cmu + g3d[0]), rd(cmu + g3d[1]), rd(cmu + g3d[2]),
+			    core ? "mapped" : "NOT mapped", core ? rd(core + qch[0]) : 0, core ? rd(core + qch[1]) : 0,
+			    core ? rd(core + qch[2]) : 0);
+			for (unsigned i = 0; i < 3; i++) {
+				wr(cmu + g3d[i], rd(cmu + g3d[i]) | 1u);
+				if (core) {
+					wr(core + qch[i], rd(core + qch[i]) | 1u);
+				}
+			}
+			__asm__ volatile ("dsb sy" ::: "memory");
+			a51_report("a51gpu: the G3D's gates now: CMU_G3D +0x2028 %x, +0x2030 %x, +0x2040 %x; CORE +0x3130 %x, "
+			    "+0x317c %x, +0x31bc %x\n", rd(cmu + g3d[0]), rd(cmu + g3d[1]), rd(cmu + g3d[2]),
+			    core ? rd(core + qch[0]) : 0, core ? rd(core + qch[1]) : 0, core ? rd(core + qch[2]) : 0);
+		}
+	}
+	/*
+	 * The GPU's clock, set here instead of through ACPM (its DVFS channel never answers on this tablet): PLL_G3D is at
+	 * CMU_G3D +0x120 (PLL_CON0_PLL_G3D; M in [25:16], P in [13:8], S in [2:0], enable bit 31, stable bit 29, and the
+	 * boot's 0xa0a00412 is M 160, P 4, S 2 = 26 x 160 / 4 / 2 = 260 MHz, so the packing is the one the S9+ port reads),
+	 * and the mux that puts the G3D on it is +0x100 (PLL_CON0_MUX_CLK_G3D_SWITCH_USER, bit 4 on, as the S9+ port has
+	 * it). Boot-arg a51gpu_pll=MHz asks for one of the levels; PLL_LOCKTIME = P x 150 and +0x108 = 0x30000003 while the
+	 * PLL locks, the order the S9+ port found the PLL keeps its lock with. The GPU is idle here (nothing reads it until
+	 * step 4), so the clock may stop for the moment the PLL is off.
+	 */
+	{
+		uint32_t mhz = 0;
+
+		if (PE_parse_boot_argn("a51gpu_pll", &mhz, sizeof(mhz)) && mhz) {
+			uint32_t m = 0, p = 0, s = 0, vco = 0;
+
+			for (s = 6; ; s--) {                            /* the highest VCO that fits first, as the S9+ port */
+				uint32_t want = mhz << s;
+
+				if (want >= 600 && want <= 1200) {
+					for (p = 4; p <= 13; p++) {
+						if ((want * p) % 26 == 0 && want * p / 26 >= 64 && want * p / 26 <= 1023) {
+							m = want * p / 26;
+							vco = want;
+							break;
+						}
+					}
+				}
+				if (m || s == 0) {
+					break;
+				}
+			}
+			if (!m) {
+				a51_report("a51gpu: a51gpu_pll=%u: no M/P/S gives it on PLL_1018X; PLL_G3D left as it is\n", mhz);
+			} else {
+				uint32_t old = rd(cmu + PLL_CON0_PLL_G3D), old_lock = rd(cmu + 0x0000),
+				    old_con2 = rd(cmu + 0x0108), old_mux = rd(cmu + PLL_CON0_MUX_G3D_SWITCH_USER), v;
+
+				a51_report("a51gpu: PLL_G3D to %u MHz (M %u, P %u, S %u, VCO %u MHz): con0 %x, +0x108 %x, +0x100 %x "
+				    "before; LOCKTIME = %u\n", mhz, m, p, s, vco, old, old_con2, old_mux, p * 150);
+				wr(cmu + 0x0108, 0x30000003u);
+				wr(cmu + 0x0000, p * 150u);
+				wr(cmu + PLL_CON0_PLL_G3D, old & ~0x80000000u);        /* the PLL off, its M/P/S then set */
+				v = (old & ~(0x3ffu << 16 | 0x3fu << 8 | 7u)) | m << 16 | p << 8 | s;
+				wr(cmu + PLL_CON0_PLL_G3D, v);
+				wr(cmu + PLL_CON0_PLL_G3D, v | 0x80000000u);
+				for (int i = 0; i < 20; i++) {                          /* stable: bit 29 */
+					if (rd(cmu + PLL_CON0_PLL_G3D) & 0x20000000u) {
+						break;
+					}
+					IOSleep(1);
+				}
+				v = rd(cmu + PLL_CON0_PLL_G3D);
+				if (!(v & 0x20000000u)) {
+					a51_report("a51gpu: PLL_G3D did not lock (con0 %x): put back as it was found\n", v);
+					wr(cmu + PLL_CON0_PLL_G3D, old & ~0x80000000u);
+					wr(cmu + PLL_CON0_PLL_G3D, old);
+					wr(cmu + 0x0000, old_lock);
+					wr(cmu + 0x0108, old_con2);
+				} else {
+					wr(cmu + PLL_CON0_MUX_G3D_SWITCH_USER, (old_mux & ~0x10u) | 0x10u);
+					__asm__ volatile ("dsb sy" ::: "memory");
+					a51_report("a51gpu: PLL_G3D now %x (M %u, P %u, S %u), +0x100 now %x: the G3D on the PLL\n",
+					    rd(cmu + PLL_CON0_PLL_G3D), (rd(cmu + PLL_CON0_PLL_G3D) >> 16) & 0x3ff,
+					    (rd(cmu + PLL_CON0_PLL_G3D) >> 8) & 0x3f, rd(cmu + PLL_CON0_PLL_G3D) & 7,
+					    rd(cmu + PLL_CON0_MUX_G3D_SWITCH_USER));
+				}
+			}
 		}
 	}
 	a51_report("a51gpu: step 4: the GPU's registers (0x%lx)\n", MALI_PHYS);

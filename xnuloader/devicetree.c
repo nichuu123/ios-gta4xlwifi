@@ -103,6 +103,18 @@ static int gamut_p3;    /* boot-arg gamut=p3 (a test): the iPhone's own "P3" lef
  * exactly what it was for every other kernel.
  */
 static int adt_layer_s9;
+/*
+ * boot-arg ipad=1: MobileGestalt shall answer the iPad class (DeviceClassNumber 3, the value the iPad
+ * cache carries, instead of the iPhone's 1). 170: 167-169 proved the /product idiom alone does nothing:
+ * DeviceClass is a prefix compare on hw.product, which on arm64 is the root "model" property
+ * (IODTPlatformExpert::getMachineName, kern_mib HW_PRODUCT). So with ipad=1 the root model becomes
+ * "iPad7,5" and the idiom becomes pad. "compatible" is
+ * left untouched: its first string stays "D22AP", so every driver match and the iPhone dyld cache
+ * selection are unchanged. Off by default: exactly the old tree.
+ * 172: with ipad=1 the scale is 2 (loader and /product artwork), not the phone's 3: class 3 at
+ * scale 3 was janky on this 1200x2000 panel; iPads run scale 2.
+ */
+static int ipad_class;
 
 static void
 dt_identity(struct dt_writer *w, const struct identity_prop *props, uint32_t count, const unsigned char *data)
@@ -110,6 +122,23 @@ dt_identity(struct dt_writer *w, const struct identity_prop *props, uint32_t cou
 	for (uint32_t i = 0; i < count; i++) {
 		if (str_eq(props[i].name, "artwork-display-gamut") && !gamut_p3) {
 			dt_prop(w, props[i].name, "sRGB", 5);
+			continue;
+		}
+		if (ipad_class && str_eq(props[i].name, "artwork-device-idiom")) {
+			dt_prop(w, props[i].name, "pad", 4);   /* "pad\0": the iPad idiom, MobileGestalt class 3 */
+			continue;
+		}
+		if (ipad_class && str_eq(props[i].name, "artwork-scale-factor")) {
+			/* 172: the iPad class with the phone's scale 3 made the UI janky (elements drawn
+			 * for a 3x phone cache at iPad geometry). iPads are scale 2; our surface is
+			 * 1200x2000 device pixels, so 2x gives 600x1000 points, the iPad-like layout. */
+			static const uint8_t scale2[4] = { 2, 0, 0, 0 };
+			dt_prop(w, props[i].name, scale2, 4);
+			continue;
+		}
+		if (ipad_class && props == identity_root && str_eq(props[i].name, "model")) {
+			/* hw.product: MobileGestalt's DeviceClass prefix compare reads this. */
+			dt_prop(w, props[i].name, "iPad7,5", 8);
 			continue;
 		}
 		if (adt_layer_s9 && props == identity_root && str_eq(props[i].name, "compatible")) {

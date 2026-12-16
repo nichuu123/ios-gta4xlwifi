@@ -1077,7 +1077,9 @@ static void
 mount_writable(void)
 {
 	static char skeleton[16384];
-	static const char *const markers[] = { "/private/var/db/diagnostics/.migrated",
+		/* 170: the 169 cache unlink is gone: on this boot /private/var is a ramfs (log-169), so there is no
+	 * cache file to remove. The iPad class now comes from the root "model" in the loader. */
+static const char *const markers[] = { "/private/var/db/diagnostics/.migrated",
 		                               "/private/var/db/diagnostics/timesync/.migrated", "/private/var/db/uuidtext/.migrated" };
 	int ok, fd, made = 0, files = 0;
 	const char *jb;

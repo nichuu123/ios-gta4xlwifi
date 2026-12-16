@@ -78,8 +78,15 @@ extern struct mali_made { uint64_t address, size; uint32_t asked, flags; } gMali
 
 #define PMU_PHYS                EXYNOS_PMU_PA    /* the PMU */
 #define PMU_SIZE                0x5000
+/* [3:0] = 0xF asks for the G3D domain on, 0 off; STATUS reads [3:0] = 0xF when it is on. The 9810's are +0x4040 and
+ * +0x4044; a SoC header that names others (this port's 9611: +0x4060 and +0x4064) wins. */
+#ifdef EXYNOS_GPU_PMU_G3D_CONFIGURATION
+#define PMU_G3D_CONFIGURATION   EXYNOS_GPU_PMU_G3D_CONFIGURATION
+#define PMU_G3D_STATUS          EXYNOS_GPU_PMU_G3D_STATUS
+#else
 #define PMU_G3D_CONFIGURATION   0x4040          /* 0x14064040: [3:0] = 0xF asks for pd-embedded_g3d on, 0 off */
 #define PMU_G3D_STATUS          0x4044          /* 0x14064044: [3:0] = 0xF when it is on */
+#endif
 #define G3D_ON                  0xfu
 #define G3D_WAIT_US             100000u         /* the S9+ port waits 10 ms */
 /*
@@ -98,8 +105,15 @@ static const struct { uint32_t at, mask, value; const char *name; } g3d_lpm[] = 
 #define CMU_G3D_SIZE            0x2000          /* the bus dividers are at +0x1800 */
 #define PLL_LOCKTIME            0x000
 #define MUX_G3D_USER            0x100           /* PLL_CON0_MUX_CLKCMU_EMBEDDED_G3D_USER: MUX_SEL set on, cleared off */
+/* PLL_G3D, and the register that holds PLL_CON2 (the LOCK bits while the PLL locks and the domain comes on, _OFF
+ * after). The 9810's are +0x140 and +0x148; this port's 9611 has them at +0x120 and +0x108 (cmucal-sfr.c). */
+#ifdef EXYNOS_GPU_PLL_CON0
+#define PLL_CON0                EXYNOS_GPU_PLL_CON0
+#define PLL_CON2                EXYNOS_GPU_PLL_CON2
+#else
 #define PLL_CON0                0x140           /* PLL_G3D */
 #define PLL_CON2                0x148           /* PLL_CON2_LOCK while the PLL locks and the domain is on, _OFF after */
+#endif
 #define MUX_CLK_G3D_BUSD        0x1000
 #define DIV_CLK_G3D_BUSD        0x1800
 #define DIV_CLK_G3D_BUSP        0x1804
@@ -943,6 +957,12 @@ step_look(void)
 	mali = ml_io_map(MALI_PHYS, MALI_SIZE);
 	if (pmu == 0 || cmu_g3d == 0 || mali == 0) {
 		say("mali: 1: cannot map them\n");
+		return false;
+	}
+	/* a block that does not answer means these offsets are another SoC's: nothing is written before this reads well */
+	if (rd(cmu_g3d, PLL_CON0) == 0 || rd(cmu_g3d, PLL_CON0) == 0xffffffffu) {
+		say("mali: 1: CMU_G3D +%#x reads %#x: not this SoC's G3D block, or it has no clock; nothing touched\n", PLL_CON0,
+		    rd(cmu_g3d, PLL_CON0));
 		return false;
 	}
 	say("mali: 1: reading the PMU's G3D configuration (%#lx) and status (%#lx)\n", PMU_PHYS + PMU_G3D_CONFIGURATION,
@@ -2381,10 +2401,14 @@ hakios_mali_init(void)
 	if (!PE_parse_boot_argn("mali", &last_step, sizeof(last_step)) || last_step == 0) {
 		return;
 	}
+	/*
+	 * The offsets are the SoC header's: EXYNOS_GPU_* where the G3D block is not the 9810's (this port's 9611), the
+	 * S9+'s otherwise. Step 1 reads PLL_G3D first and stops if that block does not answer, so a board the numbers are
+	 * not for is never written to.
+	 */
 	if (pe_arm_get_soc_base_phys() != STARLTE_SOC_BASE) {
-		say("mali: mali= is for the Galaxy S9 (the loader's platform starlte, registers from %#lx), and this is not it "
-		    "(%#lx): nothing touched\n", STARLTE_SOC_BASE, (unsigned long)pe_arm_get_soc_base_phys());
-		return;
+		say("mali: the loader's SoC base is %#lx, not starlte's %#lx: using the SoC header's G3D registers, read first\n",
+		    (unsigned long)pe_arm_get_soc_base_phys(), STARLTE_SOC_BASE);
 	}
 	if (last_step > STEPS) {
 		last_step = STEPS;

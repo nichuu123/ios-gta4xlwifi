@@ -17,6 +17,7 @@ static const char *const keys[] = {
 	"telephony", "cellular-data", "wifi", "bluetooth", "DeviceSupportsTelephonyOverUSB", "main-screen-scale",
 	"main-screen-width", "main-screen-height", "main-screen-class", "ArtworkDeviceSubType", "DeviceColor", "CPUArchitecture",
 	"BuildVersion", "ProductVersion", "RegionInfo", "front-facing-camera", "rear-facing-camera", "still-camera",
+	"ArtworkDeviceIdiom", "ArtworkTraits", "ipad", "uKc7FPnEO++lVhHWHFlGbQ", "mtrAoWJ3gsq+I90ZnQ0vQw",
 };
 
 int

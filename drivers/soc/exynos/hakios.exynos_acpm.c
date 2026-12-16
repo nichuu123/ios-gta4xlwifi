@@ -87,6 +87,7 @@
 #define CH_OUT_BASE     0x30
 #define CH_QLEN         0x34
 #define CH_ELEM         0x38
+#define CH_MBOX         0x40    /* this channel's mailbox: the APM's shards each have one (framework.h channel_info.mbox_addr) */
 #define CH_AP_POLL      0x44
 
 #define SEQ_SHIFT       16
@@ -102,6 +103,7 @@ static vm_offset_t mbox, sram;          /* sram: SRAM_PA + SRAM_FIRST */
 static struct channel {
 	bool usable, buffer;
 	uint32_t in_rear, in_front, in_base, out_rear, out_front, out_base, len, elem;
+	uint32_t mbox;          /* this channel's own mailbox (0: the fixed one above) */
 	uint32_t seq;
 } channels[CHANNELS_MOST];
 /*
@@ -112,6 +114,19 @@ static struct channel {
 static LCK_GRP_DECLARE(acpm_lock_group, "hakios-acpm");
 static LCK_MTX_DECLARE(acpm_lock, &acpm_lock_group);
 static bool acpm_ready, acpm_tried;
+static uint32_t dvfs_id = HAKIOS_ACPM_CH_DVFS;  /* where the DVFS requests go (see acpm_setup) */
+static uint32_t acpm_unmask = 1;        /* acpm_unmask=0: leave the mailbox's masks as the boot left them */
+static uint32_t acpm_gates = 1;         /* acpm_gates=0: do not open the APM's clock gates (see acpm_setup) */
+/*
+ * Off by default: esp-194 showed the APM's peritimer already counting (TCON 0x10051, TCNTO 0xffff, TCNTB 0xad8c), and
+ * the vendor's write zeroed TCNTB and dropped TCON's start bit, so the timer is not the reason the shards are silent and
+ * touching it only changes state the firmware owns.
+ */
+static uint32_t acpm_timer;             /* acpm_timer=1: write peritimer-cnt to the APM's timer as the vendor does */
+static uint32_t acpm_probe_mbox2;       /* acpm_probe_mbox2=1: print the block at 0x11901000 */
+#define EXYNOS_CMU_APM_PA       0x11800000u
+#define EXYNOS_APM_TIMER_PA     0x11820000u
+static bool timeout_said[CHANNELS_MOST];        /* a channel's first timeout is said with the queue's state, once */
 
 /* a moment `us` microseconds from now, by the clock: a loop bounded by it ends on time, however long delay() takes */
 static uint64_t
@@ -187,6 +202,16 @@ copy_string(uint32_t off, char *out, uint32_t len)
 }
 
 /* every answer in a queue channel's answer queue taken out (none is awaited), and its interrupt cleared */
+/*
+ * The mailbox a channel is rung on. The value in the table is a physical address (the APM's shards each have one),
+ * so it is used only when it looks like that part of the address space; anything else falls back to the fixed mailbox.
+ */
+static inline vm_offset_t
+ch_mbox(const struct channel *c)
+{
+	return c->mbox >= 0x10000000u && c->mbox < 0x20000000u ? c->mbox : mbox;
+}
+
 static void
 drain(struct channel *c, uint32_t id)
 {
@@ -195,7 +220,7 @@ drain(struct channel *c, uint32_t id)
 	if (front < c->len && srd(c->out_rear) != front) {
 		swr(c->out_rear, front);
 	}
-	wr(mbox, MBOX_INTCR1, 1u << id);
+	wr(ch_mbox(c), MBOX_INTCR1, 1u << id);
 }
 
 static bool
@@ -204,6 +229,67 @@ acpm_setup(int (*say)(const char *, ...))
 	uint32_t table, count, ap_max;
 	char version[26], built[26];
 
+	/*
+	 * The APM's own clock gates, from Samsung's cal-if tables for this SoC (drivers/soc/samsung/cal-if/exynos9610,
+	 * cmucal-sfr.c and cmucal-qch.c): the CMU_APM block is at 0x11800000, and inside it QCH_CON_APM_CMU_APM_QCH is
+	 * +0x302c, QCH_CON_INTMEM_QCH (the ACPM's SRAM) +0x3038, QCH_CON_MAILBOX_AP2CP_QCH (the AP-to-APM mailbox) +0x3058
+	 * and QCH_CON_MAILBOX_APM2AP_QCH (the answers' way back) +0x306c. Bit 0 of each is its enable, bit 1 its clock
+	 * request. Without them the mailbox block reads all zero and a doorbell written to it lands nowhere -- which is
+	 * what every boot so far showed, while the PMIC's channel still answered because that shard polls the SRAM.
+	 */
+	if (acpm_gates) {
+		static const struct { uint32_t off, bits; const char *name; } gates[] = {
+			{ 0x302c, 1, "APM_CMU_APM_QCH" }, { 0x3038, 1, "INTMEM_QCH" },
+			{ 0x3058, 3, "MAILBOX_AP2CP_QCH" }, { 0x306c, 3, "MAILBOX_APM2AP_QCH" },
+		};
+		vm_offset_t cmu_apm = ml_io_map(EXYNOS_CMU_APM_PA, 0x8000);
+
+		if (cmu_apm == 0) {
+			say("acpm: cannot map the APM's clock controller (%#x)\n", EXYNOS_CMU_APM_PA);
+		} else {
+			for (uint32_t g = 0; g < sizeof(gates) / sizeof(gates[0]); g++) {
+				uint32_t before = rd(cmu_apm, gates[g].off);
+
+				wr(cmu_apm, gates[g].off, before | gates[g].bits);
+				say("acpm: gate %s at %#x: %#x -> %#x\n", gates[g].name, EXYNOS_CMU_APM_PA + gates[g].off,
+				    before, rd(cmu_apm, gates[g].off));
+			}
+		}
+	}
+	/*
+	 * The APM's own peritimer, at 0x11820000 ("timer_apm" in the device tree, TCVR at +0x08). The vendor's acpm probe
+	 * ends with exynos_acpm_timer_clear(): it writes "peritimer-cnt" (0xffff here) to that register. A firmware whose
+	 * shard tasks are woken by that timer would run nothing but a busy-polling shard if the timer never counts -- which
+	 * is exactly the state this port has been in: the PMIC's shard answers, every interrupt-driven one does not.
+	 */
+	if (acpm_timer) {
+		vm_offset_t apm_timer = ml_io_map(EXYNOS_APM_TIMER_PA, 0x1000);
+
+		if (apm_timer == 0) {
+			say("acpm: cannot map the APM's timer (%#x)\n", EXYNOS_APM_TIMER_PA);
+		} else {
+			say("acpm: timer: TCON %#x, TCNTO %#x, TCNTB %#x, TCVR %#x before\n", rd(apm_timer, 0x00),
+			    rd(apm_timer, 0x04), rd(apm_timer, 0x08), rd(apm_timer, 0x0c));
+			wr(apm_timer, 0x08, 0xffff);        /* peritimer-cnt, as exynos_acpm_timer_clear() writes it */
+			__builtin_arm_dsb(0xf);
+			say("acpm: timer: TCON %#x, TCNTO %#x, TCNTB %#x, TCVR %#x after\n", rd(apm_timer, 0x00),
+			    rd(apm_timer, 0x04), rd(apm_timer, 0x08), rd(apm_timer, 0x0c));
+		}
+	}
+	/*
+	 * A second, 4K-aligned mailbox block: the device tree's acpm_ipc node starts at 0x11900000, and the AP2CP_S gate in
+	 * that same CMU block is a separate instance. Print the first words of 0x11901000 so a later boot knows whether it
+	 * is a register block at all.
+	 */
+	if (acpm_probe_mbox2) {
+		vm_offset_t m2 = ml_io_map(MBOX_PA + 0x1000, 0x1000);
+
+		if (m2 != 0) {
+			say("acpm: %#x: %#x %#x %#x %#x / %#x %#x %#x %#x\n", MBOX_PA + 0x1000, rd(m2, 0x00),
+			    rd(m2, 0x04), rd(m2, 0x08), rd(m2, 0x0c), rd(m2, 0x10), rd(m2, 0x14), rd(m2, 0x18),
+			    rd(m2, 0x20));
+		}
+	}
 	mbox = ml_io_map(MBOX_PA, 0x1000);
 	sram = ml_io_map(SRAM_PA + SRAM_FIRST, SRAM_SIZE - SRAM_FIRST);
 	if (mbox == 0 || sram == 0) {
@@ -243,10 +329,11 @@ acpm_setup(int (*say)(const char *, ...))
 		n.out_base = srd(at + CH_OUT_BASE);
 		n.len = srd(at + CH_QLEN);
 		n.elem = srd(at + CH_ELEM);
+		n.mbox = srd(at + CH_MBOX);
 		n.buffer = n.len <= 1;
-		say("acpm: channel %u: owner %u, type %u, %s of %u x %u bytes, %s; requests at +%#x, answers at +%#x\n", id,
+		say("acpm: channel %u: owner %u, type %u, %s of %u x %u bytes, %s; requests at +%#x, answers at +%#x, mailbox %#x\n", id,
 		    srd(at + CH_OWNER), srd(at + CH_TYPE), n.buffer ? "a single-slot buffer" : "a queue", n.len, n.elem,
-		    srd(at + CH_AP_POLL) ? "polled" : "by interrupt", n.in_base, n.out_base);
+		    srd(at + CH_AP_POLL) ? "polled" : "by interrupt", n.in_base, n.out_base, n.mbox);
 		if (id >= CHANNELS_MOST) {
 			continue;
 		}
@@ -267,9 +354,33 @@ acpm_setup(int (*say)(const char *, ...))
 			drain(c, id);   /* answers nobody read (a kernel before this one, or none): out of the way */
 		}
 	}
-	say("acpm: the PMIC's channel %s, DVFS's %s\n", channels[HAKIOS_ACPM_CH_PMIC].usable ? "usable" : "NOT usable",
-	    channels[HAKIOS_ACPM_CH_DVFS].usable ? "usable" : "NOT usable");
-	return channels[HAKIOS_ACPM_CH_PMIC].usable || channels[HAKIOS_ACPM_CH_DVFS].usable;
+	/*
+	 * DVFS requests go on channel 0, the clock-controller node's channel. Samsung's cal-if gives acpm_dvfs that
+	 * node (cal-if.c exynos_cal_set_device -> exynos_acpm_set_device): acpm_dvfs_init asks it for its channel and
+	 * exynos_acpm_set_rate sends {domain, kHz, FREQ_REQ, 0} there. The acpm_dvfs node's own channel (5 on the
+	 * 9610/9611) is only the probe-side MIF notice channel (acpm_noti_mif): a single-slot TYPE_BUFFER the APM
+	 * posts into, which never answers a request (166b/166c: INTSR1 0, answer slot all zero). The GPU driver's
+	 * clock thread sends on 0 for the same reason (hakios.a51gpu.c ACPM_DVFS_CHANNEL).
+	 */
+	dvfs_id = HAKIOS_ACPM_CH_DVFS;
+	/*
+	 * The mailbox as the boot left it, and both masks cleared: INTMR0 is the AP-to-APM direction's mask. Only channel
+	 * 2 was ever read by the firmware, and a channel whose APM-side interrupt is masked would look exactly like that
+	 * (its shard waits for the interrupt instead of polling). Nothing in Samsung's driver writes INTMR0, but nothing
+	 * in it needs to: the bootloader leaves what its own kernel expects.
+	 */
+	say("acpm: mailbox 0x00..0x3c: %08x %08x %08x %08x %08x %08x %08x %08x / %08x %08x %08x %08x %08x %08x %08x %08x\n",
+	    rd(mbox, 0x00), rd(mbox, 0x04), rd(mbox, 0x08), rd(mbox, 0x0C), rd(mbox, 0x10), rd(mbox, 0x14),
+	    rd(mbox, 0x18), rd(mbox, 0x1C), rd(mbox, 0x20), rd(mbox, 0x24), rd(mbox, 0x28), rd(mbox, 0x2C),
+	    rd(mbox, 0x30), rd(mbox, 0x34), rd(mbox, 0x38), rd(mbox, 0x3C));
+	if (acpm_unmask) {
+		wr(mbox, 0x10, 0);
+		wr(mbox, MBOX_INTMR1, 0);
+		say("acpm: the masks cleared: INTMR0 %#x INTMR1 %#x\n", rd(mbox, 0x10), rd(mbox, MBOX_INTMR1));
+	}
+	say("acpm: the PMIC's channel %s, DVFS's %u %s\n", channels[HAKIOS_ACPM_CH_PMIC].usable ? "usable" : "NOT usable",
+	    dvfs_id, channels[dvfs_id].usable ? "usable" : "NOT usable");
+	return channels[HAKIOS_ACPM_CH_PMIC].usable || channels[dvfs_id].usable;
 }
 
 bool
@@ -297,7 +408,8 @@ take_answer(struct channel *c, uint32_t id, uint32_t seq, uint32_t cmd[4])
 	uint32_t rear = srd(c->out_rear), front = srd(c->out_front);
 	bool found = false;
 
-	if (rear >= c->len || front >= c->len || (rear == front && !(rd(mbox, MBOX_INTSR1) & (1u << id)))) {
+	if (rear >= c->len || front >= c->len ||
+	    (rear == front && !(rd(ch_mbox(c), MBOX_INTSR1) & (1u << id)))) {
 		return false;
 	}
 	for (uint32_t i = rear; i != front; i = (i + 1) % c->len) {
@@ -344,7 +456,7 @@ request_queue(struct channel *c, uint32_t id, uint32_t cmd[4])
 		__builtin_arm_dsb(0xf);         /* DSB SY: the words before the index, the index before the doorbell */
 		swr(c->in_front, next);
 		__builtin_arm_dsb(0xf);
-		wr(mbox, MBOX_INTGR0, 1u << (16 + id));
+		wr(ch_mbox(c), MBOX_INTGR0, 1u << (16 + id));
 		for (deadline = deadline_us(ANSWER_US); mach_absolute_time() < deadline;) {
 			if (take_answer(c, id, c->seq, cmd)) {
 				return 0;
@@ -354,6 +466,18 @@ request_queue(struct channel *c, uint32_t id, uint32_t cmd[4])
 		if (take_answer(c, id, c->seq, cmd)) {
 			return 0;
 		}
+	}
+	/*
+	 * No answer, three sends long (10 December 2026, the tablet: DVFS get and set both ended here, error 60). The
+	 * queue's two indices say which half is missing: if the APM's in_rear has not moved, it never read the request
+	 * (the doorbell or the wake-up is wrong); if it has moved and its out_front has not, it read it and made no answer
+	 * (the request's own words are wrong for this firmware). Said once a channel, with the words we sent.
+	 */
+	if (id < CHANNELS_MOST && !timeout_said[id]) {
+		timeout_said[id] = true;
+		printf("acpm: channel %u: no answer in %u us to %08x %08x %08x %08x; its in %u..%u, its out %u..%u, INTSR1 %#x INTMR1 %#x\n",
+		    id, (uint32_t)(SENDS * ANSWER_US), cmd[0], cmd[1], cmd[2], cmd[3], srd(c->in_rear), srd(c->in_front),
+		    srd(c->out_rear), srd(c->out_front), rd(ch_mbox(c), MBOX_INTSR1), rd(ch_mbox(c), MBOX_INTMR1));
 	}
 	return ETIMEDOUT;
 }
@@ -365,14 +489,26 @@ request_buffer(struct channel *c, uint32_t id, uint32_t cmd[4])
 
 	c->seq = c->seq % 63 + 1;
 	cmd[0] = (cmd[0] & ~SEQ_MASK) | c->seq << SEQ_SHIFT;
-	wr(mbox, MBOX_INTCR1, 1u << id);
+	wr(ch_mbox(c), MBOX_INTCR1, 1u << id);
 	for (uint32_t w = 0; w < 4; w++) {
 		swr(c->in_base + 4 * w, cmd[w]);
 	}
 	__builtin_arm_dsb(0xf);
-	wr(mbox, MBOX_INTGR0, 1u << (16 + id));
-	for (deadline = deadline_us(BUFFER_US); !(rd(mbox, MBOX_INTSR1) & (1u << id));) {
+	wr(ch_mbox(c), MBOX_INTGR0, 1u << (16 + id));
+	for (deadline = deadline_us(BUFFER_US); !(rd(ch_mbox(c), MBOX_INTSR1) & (1u << id));) {
 		if (mach_absolute_time() >= deadline) {
+			/*
+			 * No interrupt bit. The answer slot still says whether the APM took the request: an answer there
+			 * with our number and no INTSR1 bit is a doorbell that did not reach the AP, or an interrupt
+			 * that is not routed (INTMR1); an untouched slot is a request the APM never read.
+			 */
+			if (id < CHANNELS_MOST && !timeout_said[id]) {
+				timeout_said[id] = true;
+				printf("acpm: channel %u (buffer): no answer in %u us to %08x %08x %08x %08x; INTSR1 %#x INTMR1 "
+				    "%#x, the slot now %08x %08x %08x %08x\n", id, BUFFER_US, cmd[0], cmd[1], cmd[2], cmd[3],
+				    rd(ch_mbox(c), MBOX_INTSR1), rd(ch_mbox(c), MBOX_INTMR1), srd(c->out_base), srd(c->out_base + 4),
+				    srd(c->out_base + 8), srd(c->out_base + 12));
+			}
 			return ETIMEDOUT;
 		}
 		delay(POLL_US);
@@ -380,7 +516,7 @@ request_buffer(struct channel *c, uint32_t id, uint32_t cmd[4])
 	for (uint32_t w = 0; w < 4; w++) {
 		cmd[w] = srd(c->out_base + 4 * w);
 	}
-	wr(mbox, MBOX_INTCR1, 1u << id);
+	wr(ch_mbox(c), MBOX_INTCR1, 1u << id);
 	return 0;
 }
 
@@ -435,7 +571,7 @@ int
 hakios_acpm_dvfs_get(uint32_t index, uint32_t *khz)
 {
 	uint32_t cmd[4] = { index, 0, 1, 0 };
-	int error = hakios_acpm_request(HAKIOS_ACPM_CH_DVFS, cmd);
+	int error = hakios_acpm_request(dvfs_id, cmd);
 
 	if (error == 0) {
 		*khz = cmd[1];
@@ -448,7 +584,7 @@ hakios_acpm_dvfs_set(uint32_t index, uint32_t khz)
 {
 	uint32_t cmd[4] = { index, khz, 0, 0 };
 
-	return hakios_acpm_request(HAKIOS_ACPM_CH_DVFS, cmd);
+	return hakios_acpm_request(dvfs_id, cmd);
 }
 
 /*
@@ -634,9 +770,12 @@ static const struct bus_pin { uint32_t index, samsung_max, samsung_boot; } bus_p
 };
 #define BUS_PINS        (sizeof(bus_pins) / sizeof(bus_pins[0]))
 static uint32_t bus_top[BUS_DOMAINS_MOST];      /* the APM's fastest level of each domain, kHz (0: not read) */
-static uint32_t bus_max, bus_log = 1, bus_level, bus_mask = 0x1a2, bus_mif_delay = 45;
+static uint32_t bus_max, bus_log = 1, bus_level, bus_mask = 0x1a2, bus_mif_delay = 45, bus_probe, acpm_attach = 1;
 static bool bus_mif_ready;              /* MIF stepped up already (bus_mif_step()): bus_set() may ask it */  /* bus_level: 0 not set, 1 the boot rates, 2 the top */
 static uint64_t bus_busy_at;
+
+static void acpm_probe(uint32_t how);        /* below; the DVFS thread's, from acpm_probe=1 */
+static void acpm_attach_early(void);        /* below; the plugins the APM expects, as the vendor kernel does it early */
 
 static void
 bus_say(const char *format, ...)
@@ -783,6 +922,12 @@ bus_thread(__unused void *arg, __unused wait_result_t wr)
 		}
 		delay(BUS_POLL_US);
 	}
+	if (acpm_attach) {
+		acpm_attach_early();
+	}
+	if (bus_probe) {
+		acpm_probe(bus_probe);
+	}
 	bus_report();
 	if (bus_max == 0) {
 		return;
@@ -819,6 +964,234 @@ bus_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 }
 
+/*
+ * The plugins the APM expects the AP to load and attach, done here and early.
+ *
+ * The vendor kernel does this at 0.8 s of its boot (fs_initcall_sync), before user space: "Loading
+ * exynos9610_acpm_fvp.fw firmware ... OK" then "[ACPM] plugin(id = 2) attach done!", the same for the tmu plugin
+ * (id 4). This kernel did it from the GPU driver's thread, which only starts after the small image is mounted, so the
+ * attach came tens of seconds late and no channel but the PMIC's ever read a request. Each plugin's channels are
+ * dead until it is attached (the shards behind them do not run), so the attach is done here, as soon as the RAM disk
+ * can answer for a file -- the same time the vendor kernel does it.
+ *
+ * A plugin to attach has is_attached 0 and stay_attached 1 (struct plugin, 0x30 bytes: id, base, ops, masks, timer,
+ * is_attached at 0x20, size at 0x24, stay_attached at 0x28, fw_name at 0x2C). Its file goes to SRAM at base & ~1 and
+ * the attach is { 1 << 25 | id << 26 } with a sequence number (IPC_PRTC_DP_ATTACH).
+ *
+ * acpm_attach=0 turns it off.
+ */
+extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
+
+static int
+acpm_attach_one(uint32_t id, uint32_t channel, uint32_t cmd[4])
+{
+	struct channel *c = &channels[channel];
+	uint32_t front, next, seq;
+	uint64_t deadline;
+
+	if (!c->usable || c->buffer) {
+		return ENXIO;
+	}
+	drain(c, channel);
+	front = srd(c->in_front);
+	if (front >= c->len) {
+		return EIO;
+	}
+	next = (front + 1) % c->len;
+	for (deadline = deadline_us(ROOM_US); srd(c->in_rear) == next && mach_absolute_time() < deadline;) {
+		delay(POLL_US);
+	}
+	if (srd(c->in_rear) == next) {
+		return EBUSY;
+	}
+	c->seq = c->seq % 63 + 1;
+	seq = c->seq;
+	cmd[0] = (1u << 25) | (id << 26) | (seq << SEQ_SHIFT);
+	cmd[1] = cmd[2] = cmd[3] = 0;
+	for (uint32_t w = 0; w < 4; w++) {
+		swr(c->in_base + front * c->elem + 4 * w, cmd[w]);
+	}
+	__builtin_arm_dsb(0xf);
+	swr(c->in_front, next);
+	__builtin_arm_dsb(0xf);
+	__builtin_arm_dsb(0xf);
+	/*
+	 * Which bit of INTGR0 is this channel's doorbell? The port has been ringing bit 16 + channel, and the bit stays
+	 * pending forever with the mask clear -- a handler that does not know an interrupt does not clear it. Try the plain
+	 * bit number instead: take the bit as gone as the sign that the firmware consumed it.
+	 */
+	{
+		uint32_t doors[2] = { 1u << channel, 1u << (16 + channel) };
+		int taken = -1;
+
+		for (int d = 0; d < 2 && taken < 0; d++) {
+			wr(ch_mbox(c), MBOX_INTGR0, doors[d]);
+			__builtin_arm_dsb(0xf);
+			bus_say("acpm: attach: channel %u: rang %#x, INTGR0 %#x, INTSR0 %#x INTMSR0 %#x, INTMR0 %#x\n",
+			    channel, doors[d], rd(ch_mbox(c), 0x08), rd(ch_mbox(c), 0x14), rd(ch_mbox(c), 0x18),
+			    rd(ch_mbox(c), 0x10));
+			for (int i = 0; i < 20000; i++) {
+				if ((rd(ch_mbox(c), 0x08) & doors[d]) == 0) { taken = d; break; }
+			}
+		}
+		bus_say("acpm: attach: channel %u: %s; the queue reads %u of %u after\n", channel,
+		    taken < 0 ? "no bit was taken" : (taken == 0 ? "the plain bit is taken" : "the bit 16 + channel is taken"),
+		    srd(c->in_rear), srd(c->in_front));
+	}
+	/*
+	 * The answer is taken by where it is, not by its sequence number: the firmware's reply to a dynamic-plugin
+	 * command carries the plugin's id in bits 26..28 (the same field), so a match on the sequence alone can miss it.
+	 */
+	for (deadline = deadline_us(500000); mach_absolute_time() < deadline;) {
+		uint32_t rear = srd(c->out_rear), outfront = srd(c->out_front);
+
+		if (rear < c->len && rear != outfront) {
+			for (uint32_t w = 0; w < 4; w++) {
+				cmd[w] = srd(c->out_base + rear * c->elem + 4 * w);
+			}
+			drain(c, channel);
+			return 0;
+		}
+		delay(POLL_US);
+	}
+	return ETIMEDOUT;
+}
+
+static void
+acpm_attach_early(void)
+{
+	static uint32_t tried[] = { 4, 0, 1, 5, 6, 7 };     /* (4 is the acpm node's own, from the device tree) */
+	uint32_t plugins = srd(INITDATA + ID_PLUGINS), count = srd(INITDATA + ID_NPLUGINS);
+
+	if (count == 0 || count > 32 || !sram_ok(plugins, count * PL_SIZE)) {
+		bus_say("acpm: attach: the plugins' table (+%#x, %u) is not where it may be read\n", plugins, count);
+		return;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t p = plugins + i * PL_SIZE, id = srd(p), base = srd(p + PL_BASE) & ~1u;
+		uint32_t size = srd(p + PL_FWSIZE), attached = srd8(p + PL_ATTACHED), stays = srd8(p + PL_STAYS);
+		uint32_t at_name = srd(p + PL_NAME), cmd[4];
+		char name[40];
+		const uint8_t *file;
+		uint64_t fsize = 0;
+		int e = ENXIO;
+
+		if (attached || !stays || at_name == 0 || size == 0 || (size & 3) || id > 31) {
+			continue;
+		}
+		copy_string(at_name, name, sizeof(name));
+		file = name[0] ? hakios_image_file("fw", name, &fsize, NULL) : NULL;
+		if (file == NULL || fsize == 0 || fsize > size || !sram_ok(base, (uint32_t)fsize)) {
+			bus_say("acpm: attach: plugin %u (\"%s\"): %s (%llu bytes at %#x, room %u)\n", id, name,
+			    file == NULL ? "its file is not in the small image" : "does not fit", fsize, base, size);
+			continue;
+		}
+		for (uint64_t off = 0; off + 4 <= fsize; off += 4) {
+			swr(base + off, (uint32_t)file[off] | (uint32_t)file[off + 1] << 8 |
+			    (uint32_t)file[off + 2] << 16 | (uint32_t)file[off + 3] << 24);
+		}
+		__builtin_arm_dsb(0xf);
+		for (uint32_t t = 0; t < sizeof(tried) / sizeof(tried[0]) && e != 0; t++) {
+			if (!channels[tried[t]].usable) {
+				continue;
+			}
+			e = acpm_attach_one(id, tried[t], cmd);
+			bus_say("acpm: attach: plugin %u (\"%s\", %llu bytes at %#x) on channel %u: %d (answer %08x %08x %08x %08x)\n",
+			    id, name, fsize, base, tried[t], e, cmd[0], cmd[1], cmd[2], cmd[3]);
+		}
+		bus_say("acpm: attach: plugin %u is %u now (the firmware writes it)\n", id, srd8(p + PL_ATTACHED));
+	}
+}
+
+/*
+ * acpm_probe=N: which channels answer at all. Only read-only requests (a DVFS get, word 2 = 1) are sent, so nothing
+ * in the firmware is changed: on this tablet the PMIC's channel 2 answers and the DVFS channel 0 does not, and the
+ * reason (a task that does not run, or a request it refuses) is told apart by the queue's indices: an in_rear that
+ * moved past our request means the firmware read it. One line a channel, 500 ms each.
+ *
+ *   acpm_probe=1   a DVFS get of every domain 0..9 on every usable channel
+ *   acpm_probe=2   the same, and then the attach of plugin 2 (fvp) on every channel (the firmware may panic on a
+ *                  plugin it was not meant to load: off by default)
+ */
+static int
+probe_queue(uint32_t id, uint32_t cmd[4], uint32_t ms)
+{
+	struct channel *c = &channels[id];
+	uint32_t front, next, seq;
+	uint64_t deadline;
+
+	if (c->buffer) {
+		return EINVAL;
+	}
+	drain(c, id);
+	front = srd(c->in_front);
+	if (front >= c->len) {
+		return EIO;
+	}
+	next = (front + 1) % c->len;
+	/*
+	 * Only into a queue with room, as the real requests do: a probe that writes over the firmware's index moves
+	 * in_front past its in_rear and leaves the channel desynchronised for the rest of the boot (187's probe did
+	 * that to channels 0 and 2: the PMIC stopped answering too).
+	 */
+	for (uint64_t room = deadline_us(ROOM_US); srd(c->in_rear) == next && mach_absolute_time() < room;) {
+		delay(POLL_US);
+	}
+	if (srd(c->in_rear) == next) {
+		return EBUSY;
+	}
+	c->seq = c->seq % 63 + 1;
+	seq = c->seq;
+	cmd[0] = (cmd[0] & ~SEQ_MASK) | seq << SEQ_SHIFT;
+	for (uint32_t w = 0; w < 4; w++) {
+		swr(c->in_base + front * c->elem + 4 * w, cmd[w]);
+	}
+	__builtin_arm_dsb(0xf);
+	swr(c->in_front, next);
+	__builtin_arm_dsb(0xf);
+	wr(ch_mbox(c), MBOX_INTGR0, 1u << (16 + id));
+	for (deadline = deadline_us((uint64_t)ms * 1000); mach_absolute_time() < deadline;) {
+		if (take_answer(c, id, seq, cmd)) {
+			return 0;
+		}
+		delay(POLL_US);
+	}
+	return ETIMEDOUT;
+}
+
+static void
+acpm_probe(uint32_t how)
+{
+	uint32_t ap_max = srd(INITDATA + ID_AP_MAX), sent[4];
+
+	bus_say("acpm: probe %u: %u channels of the AP's, framework pid %u\n", how, ap_max, srd(INITDATA + 4 * 4));
+	for (uint32_t id = 0; id < ap_max && id < CHANNELS_MOST; id++) {
+		if (!channels[id].usable || id == HAKIOS_ACPM_CH_PMIC) {
+			continue;    /* (the PMIC's channel is the one that works, and the battery's; leave it alone) */
+		}
+		for (uint32_t d = 0; d < 10; d++) {
+			sent[0] = d;
+			sent[1] = 0;
+			sent[2] = 1;    /* a get: nothing is changed */
+			sent[3] = 0;
+			int e = probe_queue(id, sent, 500);
+
+			bus_say("acpm: probe: ch %u DVFS get %u -> %d; words %08x %08x %08x %08x; in %u..%u out %u..%u INTSR1 %#x\n",
+			    id, d, e, sent[0], sent[1], sent[2], sent[3], srd(channels[id].in_rear),
+			    srd(channels[id].in_front), srd(channels[id].out_rear), srd(channels[id].out_front),
+			    rd(ch_mbox(&channels[id]), MBOX_INTSR1));
+		}
+		if (how >= 2) {
+			sent[0] = (1u << 25) | (2u << 26);      /* the attach of plugin 2, exynos9610_acpm_fvp.fw */
+			sent[1] = sent[2] = sent[3] = 0;
+			int e = probe_queue(id, sent, 500);
+
+			bus_say("acpm: probe: ch %u attach plugin 2 -> %d; words %08x %08x %08x %08x\n", id, e, sent[0],
+			    sent[1], sent[2], sent[3]);
+		}
+	}
+}
+
 static void
 hakios_exynos_bus_start(void)
 {
@@ -831,7 +1204,13 @@ hakios_exynos_bus_start(void)
 	(void)PE_parse_boot_argn("bus_log", &bus_log, sizeof(bus_log));
 	(void)PE_parse_boot_argn("bus_mask", &bus_mask, sizeof(bus_mask));
 	(void)PE_parse_boot_argn("bus_mif_delay", &bus_mif_delay, sizeof(bus_mif_delay));
-	if ((bus_max == 0 && bus_log == 0) || bus_max > 2) {
+	(void)PE_parse_boot_argn("acpm_probe", &bus_probe, sizeof(bus_probe));
+	(void)PE_parse_boot_argn("acpm_attach", &acpm_attach, sizeof(acpm_attach));
+	(void)PE_parse_boot_argn("acpm_unmask", &acpm_unmask, sizeof(acpm_unmask));
+	(void)PE_parse_boot_argn("acpm_gates", &acpm_gates, sizeof(acpm_gates));
+	(void)PE_parse_boot_argn("acpm_timer", &acpm_timer, sizeof(acpm_timer));
+	(void)PE_parse_boot_argn("acpm_probe_mbox2", &acpm_probe_mbox2, sizeof(acpm_probe_mbox2));
+	if ((bus_max == 0 && bus_log == 0 && bus_probe == 0) || bus_max > 2 || bus_probe > 2) {
 		return;
 	}
 	if (kernel_thread_start(bus_thread, NULL, &thread) == KERN_SUCCESS) {

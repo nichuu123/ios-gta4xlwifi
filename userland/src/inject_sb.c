@@ -3410,7 +3410,7 @@ status_bar_provider(void)
 	screen_width = width;
 	screen_height = height;
 	screen_scale = scale;
-	if (width != 1125 || height != 2436 || scale != 3) {
+	if (choice == NULL && (width != 1125 || height != 2436 || scale != 3)) {
 		for (unsigned i = 0; i < sizeof(splits) / sizeof(splits[0]); i++) {
 			double d = width / scale - splits[i].points;
 
@@ -3419,6 +3419,14 @@ status_bar_provider(void)
 				choice = splits[i].name;
 			}
 		}
+	}
+	/*
+	 * A tablet's screen (width >= 1000 and taller than 4:3 at 2x): UIKit's own iPad provider, not a
+	 * phone's split bar drawn for a screen of another width. Checked for by name first: a class that
+	 * is not there leaves the split choice below in place instead of a crash in SpringBoard.
+	 */
+	if (scale == 2 && width >= 1000 && height >= 1600 && objc_getClass("_UIStatusBarVisualProvider_Pad") != NULL) {
+		choice = "_UIStatusBarVisualProvider_Pad";
 	}
 	if (choice != NULL) {
 		CFStringRef value = CFStringCreateWithCString(NULL, choice, kCFStringEncodingUTF8);
@@ -3720,6 +3728,199 @@ home_screen_layout(void)
 	say("hakios: SpringBoard: passcode keypad %s\n", original_keypad_offset != NULL ? "moved up 41 points" : "left alone");
 }
 
+/*
+ * The tablet's own home screen: 1200 x 2000 pixels at 2 pixels a point, 600 x 1000 points (ipad=1).
+ *
+ * The iPad system on an iPad 6th generation lays its home screen out for 768 x 1024 points (4:3). On
+ * this 0.6-shaped panel the same layout code leaves a narrow, phone-like grid, a one-column Control
+ * Center and a landscape-like App Library. This pass does not guess at those numbers: it says what
+ * SpringBoard actually uses -- the screen type, the layout class, the grid and the insets -- so a log
+ * from this tablet shows what to change, and it takes the vertical insets down so the grid uses the
+ * height it has. Every change is checked first; anything unexpected is said and left alone.
+ */
+typedef struct { unsigned short columns, rows; } icon_grid_size;
+
+static id (*tablet_make_layout_original)(id self, SEL selector, id location);
+
+static const char *
+obj_description(id object)
+{
+	SEL description = sel_registerName("description"), utf8 = sel_registerName("UTF8String");
+
+	if (object == NULL || !class_respondsToSelector(object_getClass(object), description)) {
+		return "?";
+	}
+	id text = ((id (*)(id, SEL))objc_msgSend)(object, description);
+	return text != NULL && class_respondsToSelector(object_getClass(text), utf8) ?
+	    ((const char *(*)(id, SEL))objc_msgSend)(text, utf8) : "?";
+}
+
+/* An object's description as a C string, cut so that one line of the log stays one line. */
+static const char *
+tablet_text(id object)
+{
+	static char buffer[200];
+
+	snprintf(buffer, sizeof buffer, "%s", obj_description(object));
+	return buffer;
+}
+
+/* The name SpringBoard gives a screen type, from the function it names its own with. */
+static const char *
+tablet_screen_type_name(void *namer, unsigned long type)
+{
+	static char buffer[128];
+	CFStringRef name;
+
+	if (namer == NULL) {
+		return "?";
+	}
+	name = ((CFStringRef (*)(unsigned long))namer)(type);
+	if (name == NULL || !CFStringGetCString(name, buffer, sizeof buffer, kCFStringEncodingUTF8)) {
+		return "?";
+	}
+	return buffer;
+}
+
+/* The numbers a layout and its configuration answer: what a fit for another screen is decided from. */
+static void
+tablet_properties(const char *what, id object)
+{
+	static const char *names[] = {
+		"numberOfColumns", "numberOfRows", "numberOfPortraitColumns", "numberOfPortraitRows",
+		"numberOfLandscapeColumns", "numberOfLandscapeRows", "iconImageSize", "iconImageInfo",
+		"horizontalIconPadding", "verticalIconPadding", "widgetSize", "alignment", "screenType",
+		"showsLabels", "allowsRotatedLayout", "layoutInsets", "portraitLayoutInsets",
+		"landscapeLayoutInsets", "contentInsets", "defaultLayoutInsets",
+	};
+	Class cls;
+
+	if (object == NULL) {
+		say("hakios: sb-layout: %s is nil\n", what);
+		return;
+	}
+	cls = object_getClass(object);
+	say("hakios: sb-layout: %s is a %s\n", what, class_getName(cls));
+	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		id key, value;
+
+		if (!class_respondsToSelector(cls, sel_registerName(names[i]))) {
+			continue;
+		}
+		key = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"),
+		    sel_registerName("stringWithUTF8String:"), names[i]);
+		value = ((id (*)(id, SEL, id))objc_msgSend)(object, sel_registerName("valueForKey:"), key);
+		say("hakios: sb-layout:   %s = %s\n", names[i], tablet_text(value));
+	}
+}
+
+static id
+tablet_make_layout(id self, SEL selector, id location)
+{
+	static int said;
+	SEL configuration_of = sel_registerName("layoutConfiguration"), get_insets = sel_registerName("portraitLayoutInsets");
+	SEL set_insets = sel_registerName("setPortraitLayoutInsets:"), grid_size = sel_registerName("gridSize");
+	id layout = tablet_make_layout_original(self, selector, location);
+	id configuration;
+	const char *where;
+
+	if (layout == NULL) {
+		return layout;
+	}
+	configuration = class_respondsToSelector(object_getClass(layout), configuration_of) ?
+	    ((id (*)(id, SEL))objc_msgSend)(layout, configuration_of) : NULL;
+	if (said == 0) {
+		void *lookup = dlsym(RTLD_DEFAULT, "SBHScreenTypeForCurrentDevice");
+		void *namer = dlsym(RTLD_DEFAULT, "SBHStringForScreenType");
+		unsigned long type = lookup != NULL ? ((unsigned long (*)(void))lookup)() : 0;
+
+		say("hakios: sb-layout: SpringBoard's screen type is %lu \"%s\"\n", type, tablet_screen_type_name(namer, type));
+		for (unsigned long i = 0; namer != NULL && i < 128; i++) {
+			const char *name = tablet_screen_type_name(namer, i);
+
+			if (strstr(name, "iPad") != NULL) {
+				say("hakios: sb-layout: screen type %lu is \"%s\"\n", i, name);
+			}
+		}
+		tablet_properties("the layout", layout);
+		tablet_properties("its configuration", configuration);
+	}
+	if (said++ < 24) {
+		say("hakios: sb-layout: %s -> %s\n", obj_description(location), class_getName(object_getClass(layout)));
+	}
+	if (class_respondsToSelector(object_getClass(layout), grid_size)) {
+		icon_grid_size grid = ((icon_grid_size (*)(id, SEL))objc_msgSend)(layout, grid_size);
+
+		say("hakios: sb-layout: grid %u columns x %u rows for %s\n", grid.columns, grid.rows, obj_description(location));
+	}
+	if (configuration == NULL || !class_respondsToSelector(object_getClass(configuration), get_insets) ||
+	    !class_respondsToSelector(object_getClass(configuration), set_insets)) {
+		return layout;
+	}
+	edge_insets insets = ((edge_insets (*)(id, SEL))objc_msgSend)(configuration, get_insets);
+	where = obj_description(location);
+
+	say("hakios: sb-layout: insets top %.1f leading %.1f bottom %.1f trailing %.1f for %s\n",
+	    insets.top, insets.leading, insets.bottom, insets.trailing, where);
+	/*
+	 * The fit is on by default (sb_fit=0 turns it off). Only the side insets and the room under the
+	 * list change: the top stays SpringBoard's, which is what keeps the widget row clear of the
+	 * status bar, and the dock and Today view are left alone. 600 points hold four columns; the
+	 * iPad's 118-point sides leave 364 of them, and the list is what the panel's extra height asks
+	 * to be taken from the bottom.
+	 */
+	if (scion_boot_arg_is("sb_fit", "0") || strcmp(where, "SBIconLocationRoot") != 0 &&
+	    strcmp(where, "SBIconLocationRootWithWidgets") != 0) {
+		return layout;
+	}
+	insets.leading = (double)scion_boot_arg_number("sb_side", 24);
+	insets.trailing = insets.leading;
+	insets.bottom = (double)scion_boot_arg_number("sb_bottom", 170);
+	((void (*)(id, SEL, edge_insets))objc_msgSend)(configuration, set_insets, insets);
+	{
+		/*
+		 * Six columns, the iPad mini's grid: four columns of 64-point icons spread over 600 points
+		 * leave a gap of 99 points, and the widget row, which is as wide as four such columns, then
+		 * reaches past both edges. Six make a column 98 points, so the row fits.
+		 */
+		SEL set_columns = sel_registerName("setNumberOfPortraitColumns:");
+		unsigned long columns = (unsigned long)scion_boot_arg_number("sb_cols", 6);
+
+		if (class_respondsToSelector(object_getClass(configuration), set_columns)) {
+			((void (*)(id, SEL, unsigned long))objc_msgSend)(configuration, set_columns, columns);
+			say("hakios: sb-layout: numberOfPortraitColumns %lu for %s\n", columns, where);
+		} else {
+			say("hakios: sb-layout: no setNumberOfPortraitColumns: for %s\n", where);
+		}
+	}
+	say("hakios: sb-layout: insets now top %.1f leading %.1f bottom %.1f trailing %.1f for %s\n",
+	    insets.top, insets.leading, insets.bottom, insets.trailing, where);
+	return layout;
+}
+
+static void
+tablet_home_layout(void)
+{
+	void *lookup = dlsym(RTLD_DEFAULT, "SBHScreenTypeForCurrentDevice");
+	Class provider = objc_getClass("SBHDefaultIconListLayoutProvider");
+	Method method = provider != NULL ? class_getInstanceMethod(provider, sel_registerName("makeLayoutForIconLocation:")) : NULL;
+
+	/*
+	 * SBHScreenTypeForCurrentDevice is not called here: it is SpringBoard's to call at its own time
+	 * (the S9's pass sets its cached answer instead). This only says where it is, so a later pass can
+	 * set that cache once the log shows the value SpringBoard itself uses.
+	 */
+	say("hakios: sb-layout: the tablet's screen is %.0f x %.0f at %.0fx; SBHScreenTypeForCurrentDevice %s\n",
+	    screen_width, screen_height, screen_scale, lookup != NULL ? "found" : "not found");
+	if (method == NULL) {
+		say("hakios: sb-layout: no -[SBHDefaultIconListLayoutProvider makeLayoutForIconLocation:] to watch\n");
+		return;
+	}
+	tablet_make_layout_original = (id (*)(id, SEL, id))method_getImplementation(method);
+	method_setImplementation(method, (IMP)tablet_make_layout);
+	say("hakios: sb-layout: watching SBHDefaultIconListLayoutProvider -makeLayoutForIconLocation:\n");
+}
+
 __attribute__((constructor))
 static void
 hakios_springboard_init(void)
@@ -3780,6 +3981,9 @@ hakios_springboard_init(void)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	home_screen_layout();
+	if (screen_width == 1200 && screen_height == 2000 && screen_scale == 2) {
+		tablet_home_layout();
+	}
 	activation = replace_method("SBLockdownManager", "_setupActivationState", 0x1c4bc8dfcUL, (IMP)setup_activation_state);
 	_dyld_register_func_for_add_image(image_added);         /* Siri's orb, whose framework comes late */
 	original_set_setup_required_reason = (void (*)(id, SEL, long))replace_method("SBSetupManager",
