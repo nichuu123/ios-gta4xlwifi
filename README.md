@@ -113,15 +113,6 @@ The working boot command line is in
 fastboot over USB), and the live USB log (`usb_log=1`, `fastboot oem log` +
 `get_staged`). The loader can also write a raw log at 63 MiB of userdata.
 
-## Ground rules
-
-- Only claim what a build, log, capture or screenshot shows. Unproven is `unknown`.
-- Never commit Apple files, vendor firmware, serials, IMEIs, MACs or EFS data.
-- Ask before flashing or wiping the tablet. Keep TWRP backups of Boot, Recovery,
-  EFS and EFS-sec before any BOOT write. Installing the iOS root erases Android's
-  user data.
-- Rust for new host tools, loaders and daemons; C/C++ only where Rust cannot go
-  (XNU, IOKit, vendor ABIs). No Python that ships to the device.
 
 ## Licence and credit
 
